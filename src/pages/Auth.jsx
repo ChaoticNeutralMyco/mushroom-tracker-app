@@ -1,5 +1,6 @@
 // src/pages/Auth.jsx
 import React, { useEffect, useState } from "react";
+import { DownloadCenterLink } from "../components/ui/AppUpdates.jsx";
 import { auth } from "../firebase-config";
 import {
   signInWithEmailAndPassword,
@@ -286,6 +287,7 @@ export default function Auth() {
               </>
             )}
           </form>
+          <div className="mt-5 text-center text-sm"><DownloadCenterLink /></div>
         </div>
 
         <div className="text-center text-xs opacity-60 mt-4">

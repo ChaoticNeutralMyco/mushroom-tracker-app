@@ -1,6 +1,6 @@
 {
   "name": "mushroom-grow-tracker",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
@@ -79,8 +79,12 @@
     "node": ">=24 <25"
   },
   "mycoReleaseNotes": [
-    "Cleaner mobile label scanner with a prominent Close Scanner button.",
-    "Improved grow, inventory and label layouts, plus reliability and native security fixes.",
-    "Automatic and manual application update checks on web, Android and Windows."
+    "Official public download center with live release information.",
+    "Default-enabled automatic native updates.",
+    "Android background update checks and verified APK downloads.",
+    "Android update notifications and installation controls.",
+    "Windows automatic signed updates at application startup.",
+    "Persistent automatic update opt-out preference.",
+    "Improved Application and Updates settings."
   ]
 }

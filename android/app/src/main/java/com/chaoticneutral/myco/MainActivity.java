@@ -9,5 +9,6 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(MycoUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
+        try { MycoUpdateJob.schedulePeriodic(this); } catch (Exception e) { android.util.Log.w("MycoUpdater", "Background check scheduling failed", e); }
     }
 }

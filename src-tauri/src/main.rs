@@ -35,10 +35,18 @@ async fn myco_install_update(app: tauri::AppHandle, expected_version: String) ->
     Ok(())
 }
 
+#[tauri::command]
+fn myco_open_downloads() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    { std::process::Command::new("explorer.exe").arg("https://mushroom-tracker-app.vercel.app/downloads").spawn().map_err(|e| e.to_string())?; Ok(()) }
+    #[cfg(not(target_os = "windows"))]
+    { Err("Open the official download center in your browser.".into()) }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![myco_check_update, myco_install_update])
+        .invoke_handler(tauri::generate_handler![myco_check_update, myco_install_update, myco_open_downloads])
         .run(tauri::generate_context!())
         .expect("error while running Mushroom Tracker Tauri application");
 }
