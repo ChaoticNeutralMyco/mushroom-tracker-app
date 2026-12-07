@@ -8,14 +8,16 @@ const readSource = (relativeUrl) =>
   readFileSync(fileURLToPath(new URL(relativeUrl, import.meta.url)), "utf8");
 
 const mainSource = readSource("../../src/main.jsx");
+const appRootSource = readSource("../../src/AppRoot.jsx");
 const appSource = readSource("../../src/App.jsx");
 const settingsSource = readSource("../../src/pages/Settings.jsx");
 const providerSource = readSource("../../src/providers/SubscriptionProvider.jsx");
 
 describe("live subscription foundation wiring", () => {
   it("wraps the live application in the subscription provider", () => {
-    expect(mainSource).toContain("<SubscriptionProvider>");
-    expect(mainSource).toContain("<App />");
+    expect(mainSource).toContain('import("./AppRoot.jsx")');
+    expect(appRootSource).toContain("<SubscriptionProvider>");
+    expect(appRootSource).toContain("<App />");
   });
 
   it("mounts the required trial notice without adding feature gates", () => {

@@ -1,4 +1,6 @@
 // src/components/Grow/GrowForm.jsx
+import { recordedGrowCost, growAllocation, growAllocationChanged, quoteGrowCost } from "../../lib/growCost.mjs";
+import { growSpecies } from "../../lib/harvestTrace.mjs";
 // sop-v52-reconnect-workflow-toolkit
 /* Storage & Parent Source upgrade (pure form)
    - Parent Source options trimmed to: Active Grow / Storage Item (no "None")
@@ -42,6 +44,8 @@ import {
 import { onAuthStateChanged } from "firebase/auth";
 import { db, auth } from "../../firebase-config";
 import { allowedStagesForType, normalizeType } from "../../lib/growFilters";
+import { GROW_CATEGORIES, growRecipeChoices, availableGrowFormats, getGrowDisplayType, growFormatKey, recipeMatchesFormat, categoryForFormat, fixedCategoryForFormat, changeGrowFormat, changeGrowRecipe } from "../../lib/growRecipeChoices.mjs";
+import { prepareStagePatch, localStageDate } from "../../lib/stageDates.js";
 import {
   consumeRecipeForBatch,
   reconcileRecipeChangeForGrow,
@@ -51,7 +55,7 @@ import { useConfirm } from "../ui/ConfirmDialog";
 import { SUBSCRIPTION_FEATURE_KEYS } from "../../lib/subscriptionPlans.js";
 
 /* ---------- Constants ---------- */
-const GROW_TYPES = ["Agar", "LC", "Grain Jar", "Bulk", "Other"];
+const GROW_TYPES = GROW_CATEGORIES;
 const DEFAULT_STATUS = "Active";
 const DEFAULT_STAGE = "Inoculated";
 const VOLUME_UNITS = ["ml", "g", "pcs"];
@@ -116,7 +120,8 @@ function deriveAbbrFromName(name = "") {
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
   return (words[0][0] + words[1][0]).toUpperCase();
 }
-function typeCodeFor(t = "") {
+function typeCodeFor(t = "", format = "") {
+  if (growFormatKey(format) === "grain bag") return "GB";
   const n = normalizeType(t);
   if (n === "Agar") return "AG";
   if (n === "LC") return "LC";
@@ -130,9 +135,9 @@ function yymmddFromLocalDateInput(localDate) {
   if (!Y || !M || !D) return "";
   return `${String(Y).slice(-2)}${pad2(M)}${pad2(D)}`;
 }
-function abbrPrefix(strainName, growType, localDate) {
+function abbrPrefix(strainName, growType, localDate, growFormat) {
   const s = deriveAbbrFromName(strainName);
-  const code = typeCodeFor(growType);
+  const code = typeCodeFor(growType, growFormat);
   const date = yymmddFromLocalDateInput(localDate);
   if (!s) return "";
   return date ? `${s}-${code}-${date}` : `${s}-${code}`;
@@ -186,72 +191,6 @@ function toDateAny(raw) {
   } catch {
     return null;
   }
-}
-
-/* ---------- Recipe helpers (unchanged) ---------- */
-function norm(s = "") {
-  return String(s || "").trim().toLowerCase();
-}
-function recipeType(r = {}) {
-  return normalizeType(r.type || r.growType || r.category || "");
-}
-
-const TYPE_KEYWORDS = {
-  agar: ["agar", "plate", "slant", "lme", "mea", "pda"],
-  lc: ["lc", "liquid culture", "liquid-culture", "liquid"],
-  "grain jar": ["grain", "spawn", "jar", "grain jar", "wbs", "rye"],
-  bulk: ["bulk", "substrate", "tub", "shoebox", "mono", "monotub"],
-  other: ["misc", "other"],
-};
-
-function recipeMatchScore(recipe = {}, currentType = "") {
-  const tNorm = norm(normalizeType(currentType));
-  if (!tNorm) return 0;
-  let score = 0;
-  const rType = norm(recipeType(recipe));
-  if (tNorm && rType && tNorm === rType) score += 3;
-  const name = norm(recipe.name || "");
-  const tags = (recipe.tags || recipe.keywords || recipe.labels || []).map(norm);
-  const keys = TYPE_KEYWORDS[tNorm] || [];
-  if (keys.some((k) => name.includes(k))) score += 2;
-  if (tags.length && keys.some((k) => tags.includes(k))) score += 1;
-  return score;
-}
-function computeRecipeTotalCost(recipe, suppliesMap) {
-  if (!recipe || !Array.isArray(recipe.items)) return 0;
-  let total = 0;
-  for (const it of recipe.items) {
-    const sup = suppliesMap.get(it.supplyId);
-    const price = Number(sup?.cost || 0);
-    const amt = Number(it.amount || 0);
-    total += price * amt;
-  }
-  return Math.round(total * 100) / 100;
-}
-function getRecipeYield(recipe = {}) {
-  const qty =
-    Number(
-      recipe?.yieldQty ??
-        recipe?.yield ??
-        recipe?.yieldAmount ??
-        recipe?.yieldVolume ??
-        recipe?.totalVolume ??
-        recipe?.batchVolume ??
-        recipe?.outputQty ??
-        recipe?.batchQty ??
-        recipe?.portions ??
-        recipe?.servings ??
-        0
-    ) || 0;
-  const unit = String(
-    recipe?.yieldUnit ||
-      recipe?.unit ||
-      recipe?.volumeUnit ||
-      recipe?.outputUnit ||
-      recipe?.batchUnit ||
-      ""
-  );
-  return { qty, unit };
 }
 
 /* ---------- Stage timestamps ---------- */
@@ -347,6 +286,7 @@ export default function GrowForm(props) {
     onCreateGrowBatch,
     onValidateCreateBatch,
     onUpdateGrow,
+    autoStampStageDates = true,
     canUseSopWorkflows = true,
     canGenerateSopTasks = true,
     onSubscriptionFeatureBlocked = () => false,
@@ -397,6 +337,9 @@ export default function GrowForm(props) {
       sopTemplate?.category ||
       "Agar"
   );
+  const [growFormat, setGrowFormat] = useState(() => editingGrow?.growFormat
+    ? getGrowDisplayType(editingGrow)
+    : getGrowDisplayType({ type: editingGrow?.type || editingGrow?.growType || sopDefaults?.type || sopTemplate?.category || "Agar" }));
   const [strainId, setStrainId] = useState(editingGrow?.strainId || "");
   const [strain, setStrain] = useState(
     editingGrow?.strain || editingGrow?.strainName || ""
@@ -499,10 +442,6 @@ export default function GrowForm(props) {
   const [recipeName, setRecipeName] = useState(
     editingGrow?.recipe || editingGrow?.recipeName || ""
   );
-  const [cost, setCost] = useState(
-    Number.isFinite(Number(editingGrow?.cost)) ? Number(editingGrow.cost) : 0
-  );
-
   /* ---- Volumes ---- */
   const [ivalue, setIValue] = useState(
     editingGrow?.amountTotal ??
@@ -716,64 +655,59 @@ export default function GrowForm(props) {
     }
   }, [growType]);
 
-  const recipesRanked = useMemo(() => {
-    const src = Array.isArray(localRecipes) ? [...localRecipes] : [];
-    src.sort((a, b) => {
-      const sa = recipeMatchScore(a, growType);
-      const sb = recipeMatchScore(b, growType);
-      if (sb !== sa) return sb - sa;
-      return String(a.name || "").localeCompare(String(b.name || ""));
-    });
-    return src;
-  }, [localRecipes, growType]);
-
+  const recipeChoices = useMemo(() => growRecipeChoices(localRecipes, grows), [localRecipes, grows]);
+  const chosenRecipe = recipeChoices.find(choice => choice.id === recipeId) || null;
   const selectedRecipe = useMemo(
-    () => (recipeId ? recipesRanked.find((r) => r.id === recipeId) : null),
-    [recipesRanked, recipeId]
+    () => (recipeId ? localRecipes.find(r => r.id === recipeId) : null),
+    [localRecipes, recipeId]
   );
-  const selectedRecipeScore = useMemo(
-    () => (selectedRecipe ? recipeMatchScore(selectedRecipe, growType) : 0),
-    [selectedRecipe, growType]
-  );
+  const typeOptions = availableGrowFormats(recipeChoices, growFormat);
+  const matchingRecipes = recipeChoices.filter(choice => recipeMatchesFormat(choice, growFormat));
+  const otherRecipes = recipeChoices.filter(choice => !recipeMatchesFormat(choice, growFormat));
+  const selectedRecipeScore = chosenRecipe && recipeMatchesFormat(chosenRecipe, growFormat)
+    && (!chosenRecipe.category || chosenRecipe.category === normalizeType(growType)) ? 3 : 0;
+  const inferredCategory = categoryForFormat(growFormat, recipeChoices, recipeId);
+  const fixedCategory = fixedCategoryForFormat(growFormat);
+  const lifecycleMismatch = Boolean(fixedCategory && normalizeType(growType) !== fixedCategory);
+  const needsLifecycleChoice = !fixedCategory && (!growType || !inferredCategory || normalizeType(growType) !== inferredCategory);
+
+  function chooseGrowType(value) {
+    const next = changeGrowFormat(recipeChoices, { format: growFormat, category: growType, recipeId }, value);
+    setGrowFormat(next.format);
+    setGrowType(next.category);
+    setRecipeId(next.recipeId);
+  }
+  function chooseRecipe(id) {
+    const next = changeGrowRecipe(recipeChoices, { format: growFormat, category: growType, recipeId }, id);
+    setRecipeId(next.recipeId);
+    setGrowType(next.category);
+  }
+
+  const allocation = growAllocation({ type: normalizeType(growType), recipeId,
+    amountTotal: normalizeType(growType) === "Bulk" ? bulkVolume : ivalue,
+    amountUnit: normalizeType(growType) === "Bulk" ? bulkUnit : ivUnit });
+  const allocationChanged = mode !== "edit" || growAllocationChanged(editingGrow || {}, { type: allocation.type, recipeId: allocation.recipeId, amountTotal: allocation.quantity, amountUnit: allocation.unit });
+  const costQuote = quoteGrowCost(selectedRecipe, suppliesMap, allocation);
+  const cost = allocationChanged ? costQuote?.amount ?? null : recordedGrowCost(editingGrow);
+  const scientificName = growSpecies({
+    strainId, strain,
+    ...(mode === "edit" && editingGrow?.strainId === strainId && editingGrow?.strain === strain
+      ? { scientificName: editingGrow?.scientificName, species: editingGrow?.species }
+      : {}),
+  }, strains);
 
   useEffect(() => {
-    if (!selectedRecipe) {
-      setRecipeName("");
-      setCost(0);
-      return;
-    }
-    setRecipeName(selectedRecipe.name || "");
-    const totalBatchCost = computeRecipeTotalCost(selectedRecipe, suppliesMap);
-    const { qty: yieldQty, unit: yieldUnitRaw } =
-      getRecipeYield(selectedRecipe);
-    const yieldUnit = (yieldUnitRaw || "").toLowerCase();
-    let perGrowCost = totalBatchCost;
-    if (yieldQty > 0) {
-      if (normalizeType(growType) !== "Bulk") {
-        const vol = Number(ivalue || 0);
-        const unit = (ivUnit || "").toLowerCase();
-        perGrowCost =
-          vol > 0 && unit && yieldUnit && unit === yieldUnit
-            ? totalBatchCost * (vol / yieldQty)
-            : totalBatchCost / yieldQty;
-      } else {
-        const vol = Number(bulkVolume || 0);
-        const unit = (bulkUnit || "").toLowerCase();
-        perGrowCost =
-          vol > 0 && unit && yieldUnit && unit === yieldUnit
-            ? totalBatchCost * (vol / yieldQty)
-            : totalBatchCost / yieldQty;
-      }
-    }
-    setCost(Math.max(0, Math.round(perGrowCost * 100) / 100));
-  }, [selectedRecipe, suppliesMap, ivalue, ivUnit, bulkVolume, bulkUnit, growType]);
+    if (mode === "edit" && recipeId === (editingGrow?.recipeId || "")) {
+      setRecipeName(editingGrow?.recipe || editingGrow?.recipeName || selectedRecipe?.name || "");
+    } else setRecipeName(selectedRecipe?.name || "");
+  }, [selectedRecipe, recipeId, editingGrow, mode]);
 
   const abbrPreview = useMemo(() => {
-    const prefix = abbrPrefix(strain, growType, created);
+    const prefix = abbrPrefix(strain, growType, created, growFormat);
     if (!prefix) return "";
     const maxExisting = maxSuffixForPrefix(grows, prefix);
     return maxExisting === 0 ? prefix : `${prefix}-${maxExisting + 1}`;
-  }, [strain, growType, created, grows]);
+  }, [strain, growType, created, grows, growFormat]);
 
   /* ---- Persist helpers ---- */
   const createGrow = async (payload) => {
@@ -845,12 +779,13 @@ export default function GrowForm(props) {
         return;
       }
 
-      if (!growType) throw new Error("Please choose a grow type.");
+      if (!growType) throw new Error("Please choose a lifecycle category for this grow.");
+      if (lifecycleMismatch) throw new Error("The selected grow type and lifecycle differ. Apply the correct lifecycle before saving.");
       if (!strain) throw new Error("Please choose a strain.");
       if (!stage) throw new Error("Please choose a stage.");
 
       if (!recipeId || selectedRecipeScore === 0) {
-        const t = normalizeType(growType);
+        const t = growFormat || normalizeType(growType);
         const msg = !recipeId
           ? `No recipe is selected for ${t}. Continue anyway?`
           : `The selected recipe doesn’t look like a ${t} recipe. Continue anyway?`;
@@ -1010,7 +945,7 @@ export default function GrowForm(props) {
       }
 
       const createdAt = created ? dateFromDateInput(created) : new Date();
-      const costNum = Number.isFinite(Number(cost)) ? Number(cost) : 0;
+      const costNum = cost;
       const isBulkNow = normalizeType(growType) === "Bulk";
 
       let parentContributions = [];
@@ -1072,6 +1007,7 @@ export default function GrowForm(props) {
 
         const baseCommon = {
           type: growType,
+          growFormat,
           strain,
           strainId: strainId || "",
           stage,
@@ -1079,6 +1015,8 @@ export default function GrowForm(props) {
           recipe: recipeName || "",
           recipeId: recipeId || "",
           cost: costNum,
+          costSnapshot: costQuote,
+          scientificName,
           createdAt,
           parentSource:
             effectiveParentSource === "library"
@@ -1133,11 +1071,14 @@ export default function GrowForm(props) {
           baseCommon.amountUsed = 0;
         }
 
+        const history = await prepareStagePatch({}, baseCommon, { creating: true, autoStamp: autoStampStageDates });
+        baseCommon.stageDates = history.stageDates;
+        baseCommon.stageLocks = history.stageLocks;
         const tsField = stageTimestampField[stage];
-        if (tsField) baseCommon[tsField] = createdAt;
+        if (tsField) baseCommon[tsField] = new Date(`${history.stageDates[stage]}T12:00:00`);
 
         const count = batch;
-        const prefix = abbrPrefix(strain, growType, created);
+        const prefix = abbrPrefix(strain, growType, created, growFormat);
         const existingMax = maxSuffixForPrefix(grows, prefix);
 
         const createPayloads = [];
@@ -1312,39 +1253,26 @@ export default function GrowForm(props) {
         ? { id: currentSnap.id, ...currentSnap.data() }
         : editingGrow;
 
-      const prevType = normalizeType(
-        currentGrow?.type || currentGrow?.growType || ""
-      );
+      // Validate and collect stage dates before any inventory reconciliation occurs.
+      const changedCreated = localStageDate(createdAt) !== localStageDate(currentGrow.createdAt);
+      const stageHistory = stage !== currentGrow.stage || changedCreated
+        ? await prepareStagePatch(currentGrow, { stage, ...(changedCreated ? { stageDates: { Inoculated: localStageDate(createdAt) } } : {}) }, { autoStamp: autoStampStageDates })
+        : null;
+
       const nextType = normalizeType(growType);
 
       const prevRecipeId = currentGrow?.recipeId || "";
       const nextRecipeId = recipeId || "";
 
-      const prevQty = Number.isFinite(Number(currentGrow?.amountTotal))
-        ? Number(currentGrow.amountTotal)
-        : Number(currentGrow?.initialVolume || 0);
-      const prevUnit =
-        currentGrow?.amountUnit ||
-        currentGrow?.volumeUnit ||
-        (prevType === "Bulk" ? "g" : "ml");
+      const previousAllocation = growAllocation(currentGrow);
+      const prevQty = previousAllocation.quantity;
+      const prevUnit = previousAllocation.unit;
+      const nextQty = allocation.quantity;
+      const nextUnit = allocation.unit;
+      const shouldReconcile = growAllocationChanged(currentGrow,
+        { type: nextType, recipeId: nextRecipeId, amountTotal: nextQty, amountUnit: nextUnit });
 
-      const nextQty =
-        normalizeType(growType) !== "Bulk"
-          ? Number(ivalue || 0)
-          : Number(bulkVolume || 0);
-      const nextUnit =
-        normalizeType(growType) !== "Bulk"
-          ? String(ivUnit || "")
-          : String(bulkUnit || "");
-
-      const shouldReconcile =
-        prevRecipeId !== nextRecipeId ||
-        prevType !== nextType ||
-        (Number.isFinite(prevQty) &&
-          Number.isFinite(nextQty) &&
-          (prevQty !== nextQty ||
-            (prevUnit || "") !== (nextUnit || "")));
-
+      let reconciliationSucceeded = true;
       if (shouldReconcile) {
         try {
           await reconcileRecipeChangeForGrow(user.uid, {
@@ -1358,6 +1286,7 @@ export default function GrowForm(props) {
             growId: currentGrow?.id || null,
           });
         } catch (reconErr) {
+          reconciliationSucceeded = false;
           console.error("Reconcile failed:", reconErr);
           setFormNotice({ tone: "warning", message: "Inventory reconcile failed. The grow saved, but recipe inventory was not fully reconciled." });
         }
@@ -1365,13 +1294,15 @@ export default function GrowForm(props) {
 
       const patch = {
         type: growType,
+        growFormat,
         strain,
         strainId: strainId || "",
         stage,
         status,
         recipe: recipeName || "",
         recipeId: nextRecipeId || "",
-        cost: Number.isFinite(costNum) ? costNum : 0,
+        scientificName: currentGrow.strainId === strainId && currentGrow.strain === strain ? growSpecies(currentGrow, strains) : scientificName,
+        ...(shouldReconcile && reconciliationSucceeded ? { cost: costQuote?.amount ?? null, costSnapshot: costQuote } : {}),
         createdAt,
         updatedAt: serverTimestamp(),
       };
@@ -1396,8 +1327,7 @@ export default function GrowForm(props) {
         patch.amountAvailable = Number(amountAvailableEdit);
       }
 
-      const tsFieldEdit = stageTimestampField[stage];
-      if (tsFieldEdit) patch[tsFieldEdit] = createdAt;
+      if (stageHistory) { patch.stageDates = stageHistory.stageDates; patch.stageLocks = stageHistory.stageLocks; }
 
       await patchGrow(currentGrow.id, patch);
       onSaveComplete?.();
@@ -1777,7 +1707,7 @@ export default function GrowForm(props) {
                   const leftPart = p.abbr ? `${p.abbr} — ` : "";
                   const label = `${leftPart}${
                     p.strain || "(no strain)"
-                  } · ${p.type || p.growType} · ${p.stage}`;
+                  } · ${getGrowDisplayType(p)} · ${p.stage}`;
                   return (
                     <option key={p.id} value={p.id}>
                       {label}
@@ -1927,7 +1857,7 @@ export default function GrowForm(props) {
                                 : "";
                               const label = `${leftPart}${
                                 p.strain || "(no strain)"
-                              } · ${p.type || p.growType} · ${
+                              } · ${getGrowDisplayType(p)} · ${
                                 p.stage
                               }`;
                               return (
@@ -2059,18 +1989,33 @@ export default function GrowForm(props) {
 
         <section className="grid sm:grid-cols-3 gap-2 mt-3">
           <div>
-            <label className="label">Grow Type</label>
+            <label className="label" htmlFor="grow-type-choice">Grow Type</label>
             <select
+              id="grow-type-choice"
               className="input"
-              value={growType}
-              onChange={(e) => setGrowType(e.target.value)}
+              value={typeOptions.find(t => growFormatKey(t) === growFormatKey(growFormat)) || growFormat}
+              onChange={(e) => chooseGrowType(e.target.value)}
             >
-              {GROW_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
+              {typeOptions.map(t => <option key={growFormatKey(t)} value={t}>{t}</option>)}
             </select>
+            <p className="text-xs mt-1 opacity-70">Grain Jar and Grain Bag are spawn; Bulk types are fruiting grows. Choose a recipe separately for materials.</p>
+            {lifecycleMismatch && (
+              <div className="text-sm text-amber-700 dark:text-amber-300 mt-2">
+                This record's lifecycle differs from its grow type.
+                <button type="button" className="chip ml-1" onClick={() => setGrowType(fixedCategory)}>Apply correct lifecycle</button>
+              </div>
+            )}
+            {needsLifecycleChoice && (
+              <div className="mt-2">
+                <label className="label" htmlFor="grow-recipe-category">Lifecycle category (required)</label>
+                <select id="grow-recipe-category" className="input" value={growType ? normalizeType(growType) : ""} onChange={e => setGrowType(e.target.value)}>
+                  <option value="">Select category</option>
+                  {GROW_TYPES.map(t => <option key={t} value={t}>{t === "Grain Jar" ? "Grain spawn (jar or bag)" : t === "Bulk" ? "Bulk / fruiting" : t}</option>)}
+                </select>
+                <p className="text-xs mt-1 opacity-70">Select the recipe or lifecycle category to keep inventory and stages correct.</p>
+              </div>
+            )}
+
           </div>
 
           <div>
@@ -2262,24 +2207,28 @@ export default function GrowForm(props) {
             <select
               className="input"
               value={recipeId}
-              onChange={(e) => setRecipeId(e.target.value)}
+              onChange={(e) => chooseRecipe(e.target.value)}
             >
               <option value="">Optional</option>
-              {recipesRanked.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name || "Untitled Recipe"}
-                </option>
-              ))}
+              {recipeId && !chosenRecipe && (
+                <option value={recipeId}>{selectedRecipe?.name || recipeName || "Previously linked recipe"} (existing record)</option>
+              )}
+              {matchingRecipes.length > 0 && <optgroup label={`${growFormat} recipes`}>
+                {matchingRecipes.map(choice => <option key={choice.id} value={choice.id}>{choice.name}</option>)}
+              </optgroup>}
+              {otherRecipes.length > 0 && <optgroup label="Other cultivation recipes">
+                {otherRecipes.map(choice => <option key={choice.id} value={choice.id}>{choice.name}</option>)}
+              </optgroup>}
             </select>
 
             {recipeId ? (
               selectedRecipeScore >= 2 ? (
                 <div className="text-xs mt-1 accent-text">
-                  ✓ Likely match for {normalizeType(growType)}
+                  ✓ Recipe selected for material tracking
                 </div>
               ) : selectedRecipeScore === 0 ? (
                 <div className="text-xs mt-1 text-amber-300">
-                  ⚠ Doesn’t look like a {normalizeType(growType)} recipe
+                  ⚠ Check that this recipe matches the selected grow type
                 </div>
               ) : null
             ) : (
@@ -2309,13 +2258,14 @@ export default function GrowForm(props) {
           </div>
 
           <div>
-            <label className="label">Cost</label>
+            <label className="label">{allocationChanged ? "Recipe cost at allocation" : "Recorded cost"}</label>
             <input
               type="number"
               min="0"
               step="0.01"
               className="input"
-              value={Number(cost).toFixed(2)}
+              value={cost === null ? "" : Number(cost).toFixed(2)}
+              placeholder="Not recorded"
               readOnly
               disabled
             />

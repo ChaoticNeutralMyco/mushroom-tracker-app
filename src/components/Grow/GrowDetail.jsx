@@ -1,5 +1,6 @@
 // src/components/Grow/GrowDetail.jsx
 // environment-v54-global-stage-targets
+import { getGrowDisplayType } from "../../lib/growRecipeChoices.mjs";
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { useParams, useNavigate, Link } from "react-router";
 import {
@@ -23,6 +24,7 @@ import {
 import { useConfirm } from "../ui/ConfirmDialog";
 import { getCoverSrc } from "../../lib/grow-images";
 import { enqueueReusablesForGrow } from "../../lib/clean-queue";
+import { prepareStagePatch, StageDateCancelled } from "../../lib/stageDates.js";
 import {
   buildDryLotId,
   createDryLotFromGrow,
@@ -71,10 +73,19 @@ const normalizeType = (t = "") => {
 const allowedStagesForType = (t) =>
   normalizeType(t) === "Bulk" ? STAGES_BULK : STAGES_NON_BULK;
 
-function TypeIcon({ type, size = 22, className = "" }) {
+function TypeIcon({ type, format, size = 22, className = "" }) {
   const t = normalizeType(type);
   const stroke = "currentColor";
   const sw = 2;
+
+  if (format === "Grain Bag" || format === "Bulk Bag") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" className={`inline-block align-[-3px] ${className}`} aria-label={format}>
+        <path d="M7 3h10l-1 4 3 12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2L8 7Z" fill="none" stroke={stroke} strokeWidth={sw} strokeLinejoin="round" />
+        <path d="M8 7h8M6 15h12" fill="none" stroke={stroke} strokeWidth={sw} />
+      </svg>
+    );
+  }
 
   if (t === "Agar") {
     return (
@@ -398,36 +409,24 @@ export default function GrowDetail({
   }, [growId, logsFromProps]);
 
   const callUpdateGrow = async (patch) => {
-    if (!growId) return;
-
-    setGrow((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev };
-
-      Object.entries(patch || {}).forEach(([k, val]) => {
-        if (k.startsWith("stageDates.")) {
-          const stageKey = k.split(".")[1];
-          const v =
-            typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val)
-              ? val
-              : toLocalYYYYMMDD(new Date());
-          next.stageDates = { ...(prev.stageDates || {}), [stageKey]: v };
-        } else if (!k.includes(".")) {
-          next[k] = val;
-        }
-      });
-
-      return next;
-    });
-
-    if (typeof onUpdateGrow === "function") {
-      await onUpdateGrow(growId, patch);
-      return;
+    if (!growId) return false;
+    try {
+      let saved = patch;
+      if (typeof onUpdateGrow === "function") {
+        saved = (await onUpdateGrow(growId, patch)) || patch;
+      } else {
+        const user = auth.currentUser;
+        if (!user) return false;
+        if (patch.stage && patch.stage !== grow?.stage) saved = await prepareStagePatch(grow, patch, { autoStamp: prefs?.autoStampStageDates !== false });
+        await updateDoc(doc(db, "users", user.uid, "grows", growId), saved);
+      }
+      setGrow((prev) => prev ? { ...prev, ...saved } : prev);
+      return true;
+    } catch (error) {
+      if (!patch.stage && patch.status !== "Contaminated") throw error;
+      if (!(error instanceof StageDateCancelled)) await confirm({ title: "Grow not saved", message: error?.message || "Unable to save grow.", confirmLabel: "OK" });
+      return false;
     }
-
-    const user = auth.currentUser;
-    if (!user) return;
-    await updateDoc(doc(db, "users", user.uid, "grows", growId), patch);
   };
 
   const tNorm = normalizeType(grow?.type || grow?.growType || "");
@@ -478,33 +477,17 @@ export default function GrowDetail({
     const user = auth.currentUser;
     if (!user) return;
 
-    const isHarvested = nextStage === "Harvested";
-    const localToday = toLocalYYYYMMDD(new Date());
-    let harvestedLocal = "";
-
-    if (isHarvested) {
-      harvestedLocal = getLatestFlushLocalDate(flushes) || getLatestFlushLocalDate(grow?.flushes) || localToday;
-    }
-
-    await callUpdateGrow({
+    const saved = await callUpdateGrow({
       stage: nextStage,
-      ...(isHarvested
-        ? {
-            [`stageDates.${nextStage}`]: harvestedLocal,
-            harvestedAt: serverTimestamp(),
-            status: "Archived",
-            archived: true,
-            archivedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }
-        : {
-            [`stageDates.${nextStage}`]: serverTimestamp(),
-            status: "Archived",
-            archived: true,
-            archivedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }),
+      status: "Archived",
+      archived: true,
+      archivedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      ...(nextStage === "Harvested" ? { harvestedAt: serverTimestamp() } : {}),
     });
+    if (!saved) return;
+    // Root handler enqueues harvested containers; fallback only when used standalone.
+    if (typeof onUpdateGrow === "function") return;
 
     try {
       await enqueueReusablesForGrow(user.uid, growId);
@@ -527,7 +510,6 @@ export default function GrowDetail({
     } else {
       await callUpdateGrow({
         stage: next,
-        [`stageDates.${next}`]: serverTimestamp(),
       });
     }
   };
@@ -606,15 +588,13 @@ export default function GrowDetail({
 
     if (willBeConsumed) {
       patch.stage = "Consumed";
-      patch["stageDates.Consumed"] = serverTimestamp();
       patch.consumedAt = serverTimestamp();
       patch.status = "Archived";
       patch.archived = true;
       patch.archivedAt = serverTimestamp();
     }
 
-    await callUpdateGrow(patch);
-    setUseAmt("");
+    if (await callUpdateGrow(patch)) setUseAmt("");
   };
 
   useEffect(() => {
@@ -720,6 +700,20 @@ export default function GrowDetail({
     await persistFlushes(next);
   };
 
+  // Legacy and imported records can contain a note string instead of a list.
+  // Preserve text and known dates, never synthesize historical timestamps.
+  const normalizeGrowNotes = (value) => {
+    const items = Array.isArray(value) ? value : value == null ? [] : [value];
+    return items.flatMap((item) => {
+      if (typeof item === "string") return item.trim() ? [{ text: item }] : [];
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        return [{ ...item, text: String(item.text ?? item.note ?? ""), date: item.date ?? item.timestamp ?? null }];
+      }
+      return [];
+    });
+  };
+  const growNotes = normalizeGrowNotes(grow?.notes);
+
   const addNote = async () => {
     const text = noteText.trim();
     if (!text) return;
@@ -736,7 +730,7 @@ export default function GrowDetail({
     await onAddNote?.(growId, "General", text, extras);
 
     setGrow((prev) => {
-      const list = Array.isArray(prev?.notes) ? prev.notes.slice() : [];
+      const list = normalizeGrowNotes(prev?.notes);
       list.push({ text, date: new Date().toISOString(), ...extras });
       return { ...prev, notes: list };
     });
@@ -760,7 +754,7 @@ export default function GrowDetail({
     if (editIdx == null) return;
 
     const newText = editText.trim();
-    const nextList = (Array.isArray(grow?.notes) ? grow.notes : []).map((n, i) =>
+    const nextList = growNotes.map((n, i) =>
       i === editIdx ? { ...n, text: newText || n.text, editedAt: new Date().toISOString() } : n
     );
 
@@ -771,7 +765,7 @@ export default function GrowDetail({
 
   const deleteNoteAt = async (idx) => {
     if (!(await confirm("Delete this note?"))) return;
-    const next = (Array.isArray(grow?.notes) ? grow.notes : []).filter((_, i) => i !== idx);
+    const next = growNotes.filter((_, i) => i !== idx);
     setGrow((prev) => ({ ...prev, notes: next }));
     await callUpdateGrow({ notes: next });
   };
@@ -1128,11 +1122,11 @@ export default function GrowDetail({
         ) : null}
 
         <h1 className="text-2xl font-bold flex items-center gap-2">
-          <TypeIcon type={grow?.type || grow?.growType} className="opacity-90" />
+          <TypeIcon type={grow?.type || grow?.growType} format={getGrowDisplayType(grow)} className="opacity-90" />
           <span>
             {grow.strain || "Unnamed"}{" "}
             {grow.subName ? <span className="opacity-75">– {grow.subName}</span> : null}{" "}
-            <span className="text-sm opacity-70">({grow.stage || "—"})</span>
+            <span className="text-sm opacity-70">({getGrowDisplayType(grow)} · {grow.stage || "—"})</span>
           </span>
         </h1>
       </div>
@@ -1170,7 +1164,7 @@ export default function GrowDetail({
 
         <button
           type="button"
-          className="rounded-full px-4 py-2 bg-red-600 text-white hover:bg-red-700 focus:outline-hidden focus:ring-2 focus:ring-red-400"
+          className="btn btn-danger"
           onClick={handleDeleteGrow}
           title="Delete grow"
         >
@@ -1189,7 +1183,7 @@ export default function GrowDetail({
               if (s === "Harvested") {
                 await archiveAndEnqueue(s);
               } else {
-                await callUpdateGrow({ stage: s, [`stageDates.${s}`]: serverTimestamp() });
+                await callUpdateGrow({ stage: s });
               }
             }}
             className={`px-3 py-1 rounded-full ${
@@ -1207,7 +1201,7 @@ export default function GrowDetail({
             onClick={async () => {
               if (grow.stage === s || isArchived) return;
               if (!(await confirm(`Set stage to "${s}"?`))) return;
-              await callUpdateGrow({ stage: s, [`stageDates.${s}`]: serverTimestamp() });
+              await callUpdateGrow({ stage: s });
             }}
             className={`px-3 py-1 rounded-full ${
               grow.stage === s ? "accent-chip" : "bg-zinc-200 dark:bg-zinc-700"
@@ -1494,7 +1488,7 @@ export default function GrowDetail({
                     Reset
                   </button>
                   <button
-                    className="rounded-full px-4 py-2 bg-red-600 text-white hover:bg-red-700 focus:outline-hidden focus:ring-2 focus:ring-red-400"
+                    className="btn btn-danger"
                     disabled={!isHarvesting || isArchived}
                     onClick={() => deleteFlushAt(idx)}
                     title="Delete this flush"
@@ -1680,7 +1674,7 @@ export default function GrowDetail({
         </div>
 
         <ul className="mt-3 space-y-2 text-sm">
-          {(grow?.notes || []).map((n, i) => (
+          {growNotes.map((n, i) => (
             <li key={i} className="border rounded p-2">
               {editIdx === i ? (
                 <div className="flex items-start gap-2">
@@ -1717,7 +1711,7 @@ export default function GrowDetail({
                     <button className="chip" onClick={() => beginEditNote(i, n.text)}>
                       Edit
                     </button>
-                    <button className="rounded-full px-4 py-2 bg-red-600 text-white hover:bg-red-700 focus:outline-hidden focus:ring-2 focus:ring-red-400" onClick={() => deleteNoteAt(i)}>
+                    <button className="btn btn-danger" onClick={() => deleteNoteAt(i)}>
                       Delete
                     </button>
                   </div>
@@ -1727,7 +1721,7 @@ export default function GrowDetail({
           ))}
         </ul>
 
-        {(!grow?.notes || grow.notes.length === 0) && (
+        {(growNotes.length === 0) && (
           <div className="text-sm opacity-70 mt-2">No notes yet.</div>
         )}
       </section>
@@ -2076,7 +2070,7 @@ export default function GrowDetail({
                           Edit
                         </button>
                         <button
-                          className="rounded-full px-4 py-2 bg-red-600 text-white hover:bg-red-700 focus:outline-hidden focus:ring-2 focus:ring-red-400"
+                          className="btn btn-danger"
                           onClick={() => deleteEnvLog(log)}
                         >
                           Delete

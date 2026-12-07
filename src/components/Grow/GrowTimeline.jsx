@@ -1,11 +1,14 @@
 // src/components/Grow/GrowTimeline.jsx
+import { getGrowDisplayType } from "../../lib/growRecipeChoices.mjs";
 import React, { useMemo, useRef, useState, useCallback } from "react";
 import { Link } from "react-router";
 import { db, auth } from "../../firebase-config";
 import { doc, updateDoc, runTransaction, serverTimestamp } from "firebase/firestore";
-import { getGrowTypeIconPath } from "../../lib/grow-images";
+import { getDefaultCoverForGrow } from "../../lib/grow-images";
 import { isArchivedish } from "../../lib/growFilters";
 import { enqueueReusablesForGrow } from "../../lib/clean-queue";
+import { readStageDate, reachedStages, getStageHistoryIssues, prepareStagePatch, StageDateCancelled } from "../../lib/stageDates.js";
+import { useConfirm } from "../ui/ConfirmDialog";
 
 const STAGES_BULK = ["Inoculated", "Colonizing", "Colonized", "Fruiting", "Harvesting", "Harvested"];
 const STAGES_NON_BULK = ["Inoculated", "Colonizing", "Colonized"];
@@ -179,10 +182,10 @@ export default function GrowTimeline({
   onUpdateFlush,
   onFinishHarvest,
 }) {
+  const confirm = useConfirm();
   const [view, setView] = useState("active");
   const [sortFrozen, setSortFrozen] = useState(false);
   const frozenOrderRef = useRef([]);
-  const [optimisticallyHidden, setOptimisticallyHidden] = useState(() => new Set());
 
   const freezeSorting = useCallback(
     (currentIds) => {
@@ -208,8 +211,8 @@ export default function GrowTimeline({
         ? arr.filter(isArchivedish)
         : arr.filter((g) => isTimelineVisible(g) || isArchivedish(g));
 
-    return base.filter((g) => !optimisticallyHidden.has(g.id));
-  }, [grows, view, optimisticallyHidden]);
+    return base;
+  }, [grows, view]);
 
   const items = useMemo(() => {
     const byTime = filtered.slice().sort((a, b) => getTimeForSort(b) - getTimeForSort(a));
@@ -297,58 +300,21 @@ export default function GrowTimeline({
     },
 
     finishHarvest: async (growId, userISODate) => {
-      setOptimisticallyHidden((prev) => {
-        const next = new Set(prev);
-        next.add(growId);
-        return next;
-      });
-
-      if (onFinishHarvest) return onFinishHarvest(growId);
-
-      const uid = auth.currentUser?.uid;
-      if (!uid) return;
-
-      const ref = doc(db, "users", uid, "grows", growId);
-
-      let harvestedLocal = isValidISODate(userISODate) ? userISODate : "";
-      if (!harvestedLocal) {
-        try {
-          await runTransaction(db, async (tx) => {
-            const snap = await tx.get(ref);
-            const data = snap.data() || {};
-            const arr = Array.isArray(data.flushes)
-              ? data.flushes
-              : Array.isArray(data?.harvest?.flushes)
-              ? data.harvest.flushes
-              : [];
-
-            const latest = getLatestFlushLocalDate(arr);
-            if (latest) harvestedLocal = latest;
-          });
-        } catch {
-          // no-op
-        }
-      }
-
-      const patch = {
-        stage: "Harvested",
-        archived: true,
-        status: "Archived",
-        archivedAt: serverTimestamp(),
-        harvestedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-
-      if (harvestedLocal) {
-        patch["stageDates.Harvested"] = harvestedLocal;
-      }
-
-      await updateDoc(ref, patch);
-
       try {
-        await enqueueReusablesForGrow(uid, growId);
-      } catch {
-        // non-fatal
+        if (onFinishHarvest) await onFinishHarvest(growId, userISODate);
+        else {
+          const uid = auth.currentUser?.uid;
+          const grow = grows.find((g) => g.id === growId);
+          if (!uid || !grow) return;
+          const patch = await prepareStagePatch(grow, {
+            stage: "Harvested", archived: true, status: "Archived", archivedAt: serverTimestamp(), harvestedAt: serverTimestamp(), updatedAt: serverTimestamp(),
+            ...(userISODate ? { stageDates: { Harvested: userISODate } } : {}),
+          });
+          await updateDoc(doc(db, "users", uid, "grows", growId), patch);
+          try { await enqueueReusablesForGrow(uid, growId); } catch {}
+        }
+      } catch (error) {
+        if (!(error instanceof StageDateCancelled)) await confirm({ title: "Harvest not saved", message: error?.message || "Unable to finish harvest.", confirmLabel: "OK" });
       }
     },
   };
@@ -447,48 +413,43 @@ function GrowRow({
   const stageIdx = ALLOWED.indexOf(stage);
   const isHarvesting = stage === "Harvesting";
 
-  const advanceStage = () => {
+  const [stageNotice, setStageNotice] = useState("");
+  const advanceStage = async () => {
     if (archived) return;
     if (stageIdx < 0 || stageIdx === ALLOWED.length - 1) return;
 
     const next = ALLOWED[stageIdx + 1];
-    if (next === "Harvested") {
-      fb.finishHarvest(grow.id);
-    } else {
-      onUpdateStage?.(grow.id, next);
+    try {
+      setStageNotice("");
+      if (next === "Harvested") await fb.finishHarvest(grow.id);
+      else await onUpdateStage?.(grow.id, next);
+    } catch (error) {
+      if (!(error instanceof StageDateCancelled)) setStageNotice(error?.message || "Stage not saved.");
     }
   };
 
-  const dates = grow.stageDates || {};
-  const valueOf = (s) =>
-    toInputDate(dates[s] || (s === "Inoculated" ? grow.createdDate || grow.createdAt : null));
-
-  const commitStageDate = (s, iso) => {
-    if (archived) return;
-
-    const v = iso || "";
-    onUpdateStageDate?.(grow.id, s, v);
-
-    if (s === "Inoculated" && v) {
-      const nextAbbr = regenerateAbbreviation(grow, v);
-      if (nextAbbr) onUpdateAbbreviation?.(grow.id, nextAbbr);
-    }
-
-    if (v && ALLOWED.includes(s)) {
+  const valueOf = (s) => readStageDate(grow, s);
+  const historyIssues = getStageHistoryIssues(grow);
+  const reached = reachedStages(grow);
+  const terminalStage = ["Consumed", "Contaminated"].includes(grow.stage) ? grow.stage : "";
+  const commitStageDate = async (s, iso) => {
+    if (!iso) return;
+    try {
+      setStageNotice("");
       const newIdx = ALLOWED.indexOf(s);
-      if (newIdx > stageIdx) {
-        if (s === "Harvested") {
-          if (typeof onAdvanceStageWithDate === "function") {
-            onAdvanceStageWithDate(grow.id, s, v);
-          } else {
-            fb.finishHarvest(grow.id, v);
-          }
-          return;
+      if (!reached.includes(s) && newIdx > stageIdx && !archived) {
+        if (s === "Harvested") await fb.finishHarvest(grow.id, iso);
+        else if (typeof onAdvanceStageWithDate === "function") await onAdvanceStageWithDate(grow.id, s, iso);
+        else throw new Error("Stage transition handler is unavailable.");
+      } else if (reached.includes(s)) {
+        await onUpdateStageDate?.(grow.id, s, iso);
+        if (s === "Inoculated") {
+          const nextAbbr = regenerateAbbreviation(grow, iso);
+          if (nextAbbr) onUpdateAbbreviation?.(grow.id, nextAbbr);
         }
-
-        onUpdateStage?.(grow.id, s);
-        setTimeout(() => onUpdateStageDate?.(grow.id, s, v), 0);
       }
+    } catch (error) {
+      if (!(error instanceof StageDateCancelled)) setStageNotice(error?.message || "Date not saved.");
     }
   };
 
@@ -510,7 +471,7 @@ function GrowRow({
     { wet: 0, dry: 0 }
   );
 
-  const iconSrc = getGrowTypeIconPath(grow.type || grow.growType);
+  const iconSrc = getDefaultCoverForGrow(grow);
 
   return (
     <div
@@ -539,6 +500,7 @@ function GrowRow({
                 </span>
               )}
             </div>
+            <div className="text-xs opacity-75 mt-1">{getGrowDisplayType(grow)}</div>
             <div className="mt-2 flex flex-wrap gap-2" data-testid="timeline-grow-stages">
               {ALLOWED.map((s) => (
                 <span
@@ -576,12 +538,26 @@ function GrowRow({
         </div>
       </div>
 
+      {terminalStage && <p className="text-sm font-medium">Disposition: {terminalStage}</p>}
+      {historyIssues.length > 0 && (
+        <div className="rounded-lg border border-amber-500/50 p-3 space-y-2">
+          <p className="text-sm text-amber-600 dark:text-amber-300" role="status">Stage history needs review: {historyIssues.join(" ")}</p>
+          <button type="button" className="chip" onClick={async () => {
+            try { setStageNotice(""); await onUpdateStage?.(grow.id, grow.stage); }
+            catch (error) { if (!(error instanceof StageDateCancelled)) setStageNotice(error?.message || "Dates not saved."); }
+          }}>Review stage dates</button>
+        </div>
+      )}
+      {stageNotice && <p className="text-sm text-red-600 dark:text-red-300" role="alert">{stageNotice}</p>}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {terminalStage && (
+          <StageDateField label={`${terminalStage} Date`} value={valueOf(terminalStage)} disabled={false} onCommit={(v) => commitStageDate(terminalStage, v)} onFreezeSorting={onFreezeSorting} onUnfreezeSorting={onUnfreezeSorting} />
+        )}
         {ALLOWED.includes("Inoculated") && (
           <StageDateField
             label="Inoculated Date"
             value={valueOf("Inoculated")}
-            disabled={archived}
+            disabled={archived && !reached.includes("Inoculated")}
             onCommit={(v) => commitStageDate("Inoculated", v)}
             onFreezeSorting={onFreezeSorting}
             onUnfreezeSorting={onUnfreezeSorting}
@@ -591,7 +567,7 @@ function GrowRow({
           <StageDateField
             label="Colonizing Date"
             value={valueOf("Colonizing")}
-            disabled={archived}
+            disabled={archived && !reached.includes("Colonizing")}
             onCommit={(v) => commitStageDate("Colonizing", v)}
             onFreezeSorting={onFreezeSorting}
             onUnfreezeSorting={onUnfreezeSorting}
@@ -601,7 +577,7 @@ function GrowRow({
           <StageDateField
             label="Colonized Date"
             value={valueOf("Colonized")}
-            disabled={archived}
+            disabled={archived && !reached.includes("Colonized")}
             onCommit={(v) => commitStageDate("Colonized", v)}
             onFreezeSorting={onFreezeSorting}
             onUnfreezeSorting={onUnfreezeSorting}
@@ -611,7 +587,7 @@ function GrowRow({
           <StageDateField
             label="Fruiting Date"
             value={valueOf("Fruiting")}
-            disabled={archived}
+            disabled={archived && !reached.includes("Fruiting")}
             onCommit={(v) => commitStageDate("Fruiting", v)}
             onFreezeSorting={onFreezeSorting}
             onUnfreezeSorting={onUnfreezeSorting}
@@ -621,7 +597,7 @@ function GrowRow({
           <StageDateField
             label="Harvesting Date"
             value={valueOf("Harvesting")}
-            disabled={archived}
+            disabled={archived && !reached.includes("Harvesting")}
             onCommit={(v) => commitStageDate("Harvesting", v)}
             onFreezeSorting={onFreezeSorting}
             onUnfreezeSorting={onUnfreezeSorting}
@@ -631,7 +607,7 @@ function GrowRow({
           <StageDateField
             label="Harvested Date"
             value={valueOf("Harvested")}
-            disabled={archived}
+            disabled={archived && !reached.includes("Harvested")}
             onCommit={(v) => commitStageDate("Harvested", v)}
             onFreezeSorting={onFreezeSorting}
             onUnfreezeSorting={onUnfreezeSorting}
@@ -686,7 +662,7 @@ function GrowRow({
                 />
                 <div className="flex justify-end">
                   <button
-                    className="rounded-full px-4 py-2 bg-red-600 text-white hover:bg-red-700 focus:outline-hidden focus:ring-2 focus:ring-red-400 disabled:opacity-60"
+                    className="btn btn-danger disabled:opacity-60"
                     disabled={!isHarvesting || archived}
                     onClick={() => fb.deleteFlush(grow.id, idx)}
                     title="Delete this flush"

@@ -46,7 +46,7 @@ export default function ActiveGrowLimitNotice({
           <button
             type="button"
             onClick={onViewPlans}
-            className="rounded-full accent-bg px-4 py-2 text-sm font-semibold text-white"
+            className="btn btn-accent"
           >
             View plans
           </button>

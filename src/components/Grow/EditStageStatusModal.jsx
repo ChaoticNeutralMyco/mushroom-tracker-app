@@ -77,6 +77,7 @@ export default function EditStageStatusModal({
   grow,
   onUpdateStage,
   onUpdateStatus,
+  onUpdateGrow,
   onClose,
 }) {
   const initialStage = useMemo(() => grow?.stage || "Inoculated", [grow]);
@@ -92,6 +93,7 @@ export default function EditStageStatusModal({
   const [stage, setStage] = useState(initialStage);
   const [status, setStatus] = useState(initialStatus);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     setStage(initialStage);
@@ -112,19 +114,20 @@ export default function EditStageStatusModal({
     if (!grow?.id) return;
 
     setSaving(true);
+    setError("");
     try {
-      const ops = [];
-
-      if (stage !== initialStage && onUpdateStage) {
-        ops.push(onUpdateStage(grow.id, stage));
+      if (onUpdateGrow) {
+        const patch = {};
+        if (stage !== initialStage) patch.stage = stage;
+        if (status !== initialStatus) patch.status = status;
+        await onUpdateGrow(grow.id, patch);
+      } else {
+        if (stage !== initialStage) await onUpdateStage?.(grow.id, stage);
+        if (status !== initialStatus) await onUpdateStatus?.(grow.id, status);
       }
-
-      if (status !== initialStatus && onUpdateStatus) {
-        ops.push(onUpdateStatus(grow.id, status));
-      }
-
-      await Promise.all(ops);
-      onClose && onClose();
+      onClose?.();
+    } catch (err) {
+      setError(err?.message || "Unable to update grow.");
     } finally {
       setSaving(false);
     }
@@ -157,6 +160,7 @@ export default function EditStageStatusModal({
         </div>
 
         <div className="p-4 space-y-4">
+          {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
           <div>
             <label className="block text-sm mb-1 text-zinc-300">Stage</label>
             <select

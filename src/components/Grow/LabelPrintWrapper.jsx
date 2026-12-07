@@ -1,4 +1,5 @@
 // src/components/Grow/LabelPrintWrapper.jsx
+import { traceForExistingLot } from "../../lib/harvestTrace.mjs";
 // labels-v48-packaged-sku-children-only
 import React, { useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router";
@@ -418,11 +419,10 @@ export default function LabelPrintWrapper(props) {
 
   const growsSource = hasGrowsProp ? propGrows : fetchedGrows;
   const librarySource = hasLibraryProp ? propLibraryItems : fetchedLibraryItems;
-  const finishedGoodsSource = canUsePostProcessLabels
-    ? hasFinishedGoodsProp
-      ? propFinishedGoods
-      : fetchedFinishedGoods
-    : [];
+  const finishedGoodsSource = useMemo(() => canUsePostProcessLabels
+    ? (hasFinishedGoodsProp ? propFinishedGoods : fetchedFinishedGoods).map(lot =>
+        traceForExistingLot(lot, growsSource || []))
+    : [], [canUsePostProcessLabels, hasFinishedGoodsProp, propFinishedGoods, fetchedFinishedGoods, growsSource]);
 
   const activeGrows = useMemo(() => {
     return Array.isArray(growsSource) ? growsSource.filter(isActiveGrow) : [];
@@ -587,7 +587,7 @@ export default function LabelPrintWrapper(props) {
             <button
               type="button"
               onClick={requestPostProcessLabelAccess}
-              className="rounded-full accent-bg px-4 py-2 text-sm font-semibold text-white"
+              className="btn btn-accent"
             >
               View Lab access
             </button>

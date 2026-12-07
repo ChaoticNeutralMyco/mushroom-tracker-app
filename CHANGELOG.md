@@ -3,6 +3,21 @@
 
 All notable public-facing changes for Chaotic Neutral Myco Tracker are tracked here.
 
+## v1.1.7 - 2026-12-07
+
+### Changed
+
+- Stage date validation and historical date repair preserve recorded lifecycle history.
+- Physical grow formats and recipe choices are independent, with clearer dashboard, list, timeline and label presentation.
+- Shared dialogs, mobile layouts, controls and barcode scanning are more consistent.
+- Saved allocation costs, harvest provenance, and inventory analytics retain historical values and avoid double counting.
+- Trusted finished-inventory service records the package unit cost on movements; its Firebase deployment is separate from the web release.
+
+### Testing
+
+- Added focused regression checks for stage dates, scanner behavior, record integrity, and grow-format choices.
+- Local issue reporting remains restricted to the development sandbox.
+
 ## Unreleased
 
 ### Added

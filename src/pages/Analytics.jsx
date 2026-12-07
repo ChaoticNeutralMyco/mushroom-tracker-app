@@ -1,4 +1,7 @@
 // src/pages/Analytics.jsx
+import { lockedLotUnitCost, movementUnitCost, movementRevenue, outboundResidual } from "../lib/inventoryAccounting.mjs";
+import { recordedGrowCost, summarizeGrowCosts } from "../lib/growCost.mjs";
+import { actualHarvestDate, harvestTotals } from "../lib/harvestTrace.mjs";
 // sop-v52-reconnect-workflow-toolkit
 // analytics-v44-workspace-overhaul-and-readable-charts
 import React, { useEffect, useMemo, useState } from "react";
@@ -97,20 +100,7 @@ const PALETTE = {
 };
 const PIE_COLORS = ["#4ade80", "#60a5fa", "#f472b6", "#facc15", "#a78bfa", "#fb923c", "#22d3ee", "#f87171"];
 
-function totalsFromGrow(g) {
-  const flushes =
-    (Array.isArray(g?.flushes) && g.flushes) ||
-    (Array.isArray(g?.harvest?.flushes) && g.harvest.flushes) ||
-    [];
-  const t = flushes.reduce((acc, f) => {
-    acc.Wet += Number(f?.wet) || 0;
-    acc.Dry += Number(f?.dry) || 0;
-    return acc;
-  }, { Wet: 0, Dry: 0 });
-  if (!t.Wet && g?.wetYield) t.Wet = Number(g.wetYield) || 0;
-  if (!t.Dry && g?.dryYield) t.Dry = Number(g.dryYield) || 0;
-  return t;
-}
+const totalsFromGrow = harvestTotals;
 const fmtInt = (n) => new Intl.NumberFormat().format(Math.round(Number(n) || 0));
 const fmtG = (n) => `${fmtInt(n)} g`;
 const fmt$ = (n) => `$${(Number(n) || 0).toFixed(2)}`;
@@ -568,7 +558,7 @@ const ANALYTICS_REPORTS = {
     { key: "growCosts", title: "Cost per Grow", description: "Normalized recipe and supply cost assigned to each grow." },
     { key: "contamRate", title: "Contamination Rate", description: "Contamination percentage grouped by strain or recipe." },
     { key: "timeToStage", title: "Median Time to Stage", description: "Median days between inoculation, colonization, fruiting, and harvest." },
-    { key: "yieldVsCost", title: "Yield vs Cost", description: "Relationship between grow cost and recorded yield." },
+    { key: "yieldVsCost", title: "Yield vs Cost", description: "Relationship between recorded grow cost and dry yield." },
     { key: "throughput", title: "Started vs Harvested Throughput", description: "Monthly grow starts compared with completed harvests." },
     { key: "stageTransitions", title: "Stage Transitions Over Time", description: "Monthly lifecycle transition activity." },
     { key: "sopWorkflow", title: "SOP / Workflow Performance", description: "SOP-started grows, checklist completion, generated tasks, and recorded outcomes." },
@@ -625,7 +615,7 @@ function toDateMaybe(v) {
   try {
     if (v?.toDate) return v.toDate();
     if (typeof v === "object" && "seconds" in v) return new Date(v.seconds * 1000);
-    const d = v instanceof Date ? v : new Date(v);
+    const d = v instanceof Date ? v : typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(v + "T12:00:00") : new Date(v);
     return Number.isNaN(d.getTime()) ? null : d;
   } catch { return null; }
 }
@@ -648,7 +638,7 @@ const median = (arr) => {
   const m = Math.floor(xs.length / 2);
   return xs.length % 2 ? xs[m] : (xs[m - 1] + xs[m]) / 2;
 };
-const monthKey = (d) => d.toISOString().slice(0, 7);
+const monthKey = (d) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2, "0")}`;
 const recipeNameById = (recipes) => new Map((recipes || []).map((r) => [r.id, r.name]));
 
 /* ---------- NEW: normalized cost helpers (non-destructive) ---------- */
@@ -776,16 +766,7 @@ function getPackageSizeLabel(lot = {}) {
 }
 
 function getLockedPackageCost(lot = {}) {
-  return round2(
-    num(
-      lot?.package?.costPerPackage ??
-        lot?.package?.totalCostPerPackage ??
-        lot?.pricing?.unitCost ??
-        lot?.unitCost ??
-        lot?.costPerUnit,
-      0
-    )
-  );
+  return lockedLotUnitCost(lot) ?? 0;
 }
 
 function getLockedPackageMsrp(lot = {}) {
@@ -902,11 +883,7 @@ function getWorkflowState(lot = {}) {
   return "released";
 }
 
-function getMoveRevenue(move = {}) {
-  const direct = num(move?.revenue ?? move?.totalValue, NaN);
-  if (Number.isFinite(direct)) return round2(direct);
-  return round2(num(move?.pricePerUnit, 0) * num(move?.quantity, 0));
-}
+function getMoveRevenue(move = {}) { return movementRevenue(move); }
 
 function getMovementDate(move = {}) {
   return toDateMaybe(move?.date || move?.createdAt || move?.updatedAt);
@@ -923,17 +900,7 @@ function isDateInRange(rawDate, fromDate = "", toDate = "") {
   return true;
 }
 
-function getMovementUnitCost(move = {}, lot = {}) {
-  return round2(
-    num(
-      move?.priceOverride?.packageUnitCost ??
-        move?.packageUnitCost ??
-        move?.unitCost ??
-        getLockedPackageCost(lot),
-      0
-    )
-  );
-}
+function getMovementUnitCost(move = {}, lot = {}) { return movementUnitCost(move, lot) ?? 0; }
 
 function hasPriceOverride(move = {}) {
   return Boolean(
@@ -1084,7 +1051,7 @@ export default function Analytics({
   
   const [activeSection, setActiveSection] = useState("overview");
   const [showValues, setShowValues] = useState(true);
-  const [showAll, setShowAll] = useState(false);
+  const [showAll, setShowAll] = useState(true);
   const [groupMode, setGroupMode] = useState("strain"); // "strain" | "recipe"
   const [sortMode, setSortMode] = useState("recent"); // "recent" | "alpha"
 
@@ -1231,8 +1198,8 @@ export default function Analytics({
   // Filter predicate (strain/date)
   const filterPredicate = useMemo(() => {
     const wantStrain = strainFilter !== "All strains" ? String(strainFilter) : null;
-    const from = fromDate ? new Date(fromDate) : null;
-    const to = toDate ? new Date(toDate) : null;
+    const from = fromDate ? new Date(fromDate + "T00:00:00") : null;
+    const to = toDate ? new Date(toDate + "T00:00:00") : null;
     if (to) to.setHours(23, 59, 59, 999);
     return (g) => {
       if (wantStrain && String(g?.strain || "").trim() !== wantStrain) return false;
@@ -1332,52 +1299,16 @@ export default function Analytics({
 
   // Tiny active-only overview (cards)
   // NEW: build normalized cost map once for the current dataset (active vs all)
-  const supplyCostById = useMemo(
-    () => new Map((supplies || []).map((s) => [s.id, toNumber(s.cost, 0)])),
-    [supplies]
-  );
   const recipesMap = useMemo(() => recipeNameById(recipes), [recipes]);
-  const recipeById = useMemo(() => new Map((recipes || []).map((r) => [r.id, r])), [recipes]);
-
-  const normalizedCostById = useMemo(() => {
-    const src = showAll ? datasetAll : datasetActive;
-    const map = new Map();
-
-    for (const g of src) {
-      if (!g?.id) continue;
-
-      const items = resolveRecipeItemsForGrow(g, recipeById);
-
-      // Derived per-serving cost from recipe + supplies
-      let derived = null;
-      if (items) {
-        const batchCost = computeItemsCost(items, supplyCostById); // total recipe cost
-        if (batchCost != null) {
-          const y = getRecipeYieldForGrow(g, recipeById);          // jars/tubs per batch
-          const divisor = y > 0 ? y : 1;
-          derived = Math.max(
-            0,
-            Number(((batchCost || 0) / divisor).toFixed(2))
-          );
-        }
-      }
-
-      const stored = toNumber(g?.cost, null);
-      const cost = derived != null ? derived : stored != null ? stored : 0;
-
-      map.set(g.id, cost);
-    }
-
-    return map;
-  }, [showAll, datasetAll, datasetActive, recipeById, supplyCostById]);
+  const recipeById = useMemo(() => new Map((recipes || []).map(r => [r.id, r])), [recipes]);
+  const normalizedCostById = useMemo(() => new Map(
+    (showAll ? datasetAll : datasetActive).map(g => [g.id, recordedGrowCost(g)])
+  ), [showAll, datasetAll, datasetActive]);
 
   const overview = useMemo(() => {
     const totalActive = activeFiltered.length;
     const uniqueStrains = new Set(activeFiltered.map((g) => g.strain || "Unknown")).size;
-    const runningCost = activeFiltered.reduce((sum, g) => {
-      const c = (g?.id && normalizedCostById.has(g.id)) ? normalizedCostById.get(g.id) : toNumber(g?.cost, 0);
-      return sum + c;
-    }, 0);
+    const { total: runningCost } = summarizeGrowCosts(activeFiltered);
     const ages = activeFiltered
       .map((g) => getRefDate(g))
       .filter(Boolean)
@@ -1491,17 +1422,20 @@ export default function Analytics({
       expiring30Units: 0,
       packagingShortages: 0,
       reworkBatches: 0,
+      incompleteCostLots: 0,
+      summaryFallbackLots: 0,
     };
 
     packageLots.forEach((lot) => {
       const active = isActiveMaterialLot(lot);
       const available = active ? Math.max(0, getLotAvailableQuantity(lot)) : 0;
       const unitCost = getLockedPackageCost(lot);
+      if (lot.sourceCostIncomplete || lockedLotUnitCost(lot) === null) summary.incompleteCostLots++;
       const lockedPrice = getLockedPackagePrice(lot);
       const msrp = getLockedPackageMsrp(lot);
-      const projectedRevenue = round2(available * lockedPrice);
-      const projectedCogs = round2(available * unitCost);
-      const projectedProfit = round2(projectedRevenue - projectedCogs);
+      const projectedRevenue = available * lockedPrice;
+      const projectedCogs = available * unitCost;
+      const projectedProfit = projectedRevenue - projectedCogs;
       const productKey = getProductKey(lot) || lot.id;
       const productLabel = getProductLabel(lot);
       const batchKey = getParentBatchId(lot) || lot?.sourceBatchId || lot?.batchName || lot.id;
@@ -1541,7 +1475,7 @@ export default function Analytics({
       valuationRow.depletedLots += active ? 0 : 1;
       valuationRow.projectedRevenue += projectedRevenue;
       valuationRow.projectedProfit += projectedProfit;
-      valuationRow.inventoryCostValue = round2((valuationRow.inventoryCostValue || 0) + projectedCogs);
+      valuationRow.inventoryCostValue = (valuationRow.inventoryCostValue || 0) + projectedCogs;
 
       summary.availablePackagedUnits += available;
       summary.remainingProjectedRevenue += projectedRevenue;
@@ -1555,8 +1489,8 @@ export default function Analytics({
           const direction = lower(move?.direction || "out");
           const quantity = Math.max(0, num(move?.quantity, 0));
           const revenue = type === "sell" && direction === "out" ? getMoveRevenue(move) : 0;
-          const cogs = type === "sell" && direction === "out" ? round2(getMovementUnitCost(move, lot) * quantity) : 0;
-          const profit = round2(revenue - cogs);
+          const cogs = type === "sell" && direction === "out" ? (getMovementUnitCost(move, lot) * quantity) : 0;
+          const profit = revenue - cogs;
           const isOverride = type === "sell" && hasPriceOverride(move);
           const isFefo = type === "sell" && hasFefoOverride(move);
 
@@ -1627,19 +1561,21 @@ export default function Analytics({
             const row = lossMap.get(reason);
             if (type === "destroy") row.destroyed += quantity;
             if (type === "waste") row.wasted += quantity;
-            row.costLoss += round2(getMovementUnitCost(move, lot) * quantity);
+            row.costLoss += (getMovementUnitCost(move, lot) * quantity);
           }
         });
-      } else if (!hasActivityDateFilter) {
-        const outbound = lot?.outboundSummary || {};
+      }
+      if (!hasActivityDateFilter) {
+        const outbound = outboundResidual(lot?.outboundSummary || {}, lotMoves);
+        if (Object.values(outbound).some(value => value > 0)) summary.summaryFallbackLots++;
         const sold = Math.max(0, num(outbound?.sold, 0));
         const sampled = Math.max(0, num(outbound?.sampled, 0));
         const donated = Math.max(0, num(outbound?.donated, 0));
         const destroyed = Math.max(0, num(outbound?.destroyed, 0));
         const wasted = Math.max(0, num(outbound?.wasted, 0));
-        const revenue = round2(num(outbound?.revenue, 0));
-        const cogs = round2(unitCost * sold);
-        const profit = round2(revenue - cogs);
+        const revenue = num(outbound?.revenue, 0);
+        const cogs = unitCost * sold;
+        const profit = revenue - cogs;
 
         [productRow, batchRow, skuRow, packageRow].forEach((row) => {
           row.sold += sold;
@@ -1980,7 +1916,7 @@ export default function Analytics({
 
     // Wet vs Dry
     const yieldData = filteredAll
-      .filter((x) => x.stage === "Harvested" || x.archived)
+      .filter((x) => x.stage === "Harvested" || x.archived || actualHarvestDate(x))
       .map((x) => {
         const t = totalsFromGrow(x);
         return {
@@ -2016,14 +1952,15 @@ export default function Analytics({
         const cost =
           (x?.id && normalizedCostById.has(x.id))
             ? normalizedCostById.get(x.id)
-            : toNumber(x.cost, 0);
+            : recordedGrowCost(x);
         const ref = getRefDate(x);
         return {
           name: x.abbreviation || x.strain || (x.id ? x.id.slice(0, 6) : ""),
-          Cost: Number(cost || 0),
+          Cost: cost,
           _refTime: ref ? ref.getTime() : 0,
         };
       })
+      .filter(row => row.Cost !== null)
       .sort((a, b) => {
         if (sortMode === "alpha") {
           return a.name.localeCompare(b.name);
@@ -2057,32 +1994,26 @@ export default function Analytics({
         g.recipe?.name ||
         null;
       if (!rname) return;
-      if (!usageAcc[rname]) usageAcc[rname] = { name: rname, count: 0, totalCost: 0 };
+      if (!usageAcc[rname]) usageAcc[rname] = { name: rname, count: 0, costCount: 0, totalCost: 0 };
       usageAcc[rname].count += 1;
-      const c = (g?.id && normalizedCostById.has(g.id)) ? normalizedCostById.get(g.id) : toNumber(g.cost, 0);
-      usageAcc[rname].totalCost += c;
+      const c = (g?.id && normalizedCostById.has(g.id)) ? normalizedCostById.get(g.id) : recordedGrowCost(g);
+      if (c !== null) { usageAcc[rname].totalCost += c; usageAcc[rname].costCount += 1; }
     });
     const recipeUseCounts = Object.values(usageAcc)
-      .map((x) => ({ ...x, avgCost: x.count ? x.totalCost / x.count : 0 }))
+      .map((x) => ({ ...x, avgCost: x.costCount ? x.totalCost / x.costCount : null }))
       .sort((a, b) => b.count - a.count);
 
-    // Stage transitions over time
+    // Count each stage once; canonical stage records supersede legacy dates.
     const perMonthTransitions = {};
-    filteredAll.forEach((x) => {
-      const sd = x.stageDates || {};
-      Object.values(sd).forEach((date) => {
-        const d = toDateMaybe(date);
-        if (d) {
-          const k = monthKey(d);
-          perMonthTransitions[k] = (perMonthTransitions[k] || 0) + 1;
-        }
-      });
-      const created = getRefDate(x);
-      if (created) perMonthTransitions[monthKey(created)] = (perMonthTransitions[monthKey(created)] || 0) + 1;
-      const harvest =
-        toDateMaybe(sd.Harvested) ||
-        (Array.isArray(x?.harvest?.flushes) ? toDateMaybe(x.harvest.flushes.at(-1)?.date) : null);
-      if (harvest) perMonthTransitions[monthKey(harvest)] = (perMonthTransitions[monthKey(harvest)] || 0) + 1;
+    filteredAll.forEach(g => {
+      const dates = Object.entries(g.stageDates || {})
+        .map(([stage, date]) => [stage.toLowerCase(), toDateMaybe(date)]).filter(([, date]) => date);
+      const byStage = new Map(dates);
+      if (!byStage.has("inoculated")) byStage.set("inoculated", getRefDate(g));
+      if (!byStage.has("harvested")) byStage.set("harvested", toDateMaybe(actualHarvestDate(g)));
+      for (const date of byStage.values()) {
+        if (date) perMonthTransitions[monthKey(date)] = (perMonthTransitions[monthKey(date)] || 0) + 1;
+      }
     });
     const stageTransitions = Object.entries(perMonthTransitions)
       .sort(([a], [b]) => a.localeCompare(b))
@@ -2270,33 +2201,33 @@ for (let i = weeksBack - 1; i >= 0; i--) {
     const yieldVsCost = filteredAll
       .map((g) => {
         const t = totalsFromGrow(g);
-        const y = t.Dry || t.Wet || 0;
+        const y = t.Dry || 0;
         const x =
           (g?.id && normalizedCostById.has(g.id))
             ? normalizedCostById.get(g.id)
-            : toNumber(g.cost, 0);
+            : recordedGrowCost(g);
         return {
-          x: Number(x),
+          x: x === null ? NaN : Number(x),
           y: Number(y),
           name: g.abbreviation || g.strain || (g.id ? g.id.slice(0, 6) : ""),
         };
       })
-      .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+      .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && p.y > 0);
 
     // Throughput
     const started = {};
     filteredAll.forEach((g) => {
       const d = getRefDate(g);
       if (!d) return;
-      const key = d.toISOString().slice(0, 7);
+      const key = monthKey(d);
       started[key] = (started[key] || 0) + 1;
     });
     const harvested = {};
     filteredAll.forEach((g) => {
       const sd = g.stageDates || {};
-      const d = toDateMaybe(sd.Harvested) || (Array.isArray(g?.harvest?.flushes) ? toDateMaybe(g.harvest.flushes.at(-1)?.date) : null);
+      const d = toDateMaybe(actualHarvestDate(g));
       if (!d) return;
-      const key = d.toISOString().slice(0, 7);
+      const key = monthKey(d);
       harvested[key] = (harvested[key] || 0) + 1;
     });
     const months = Array.from(new Set([...Object.keys(started), ...Object.keys(harvested)])).sort();
@@ -2379,7 +2310,7 @@ for (let i = weeksBack - 1; i >= 0; i--) {
       lines.push(
         ...avgYieldPerStrain.map((d) => row("AvgYieldPerStrain", d.name, d.Wet, d.Dry)),
         ...mostUsedSupplies.map((d) => row("MostUsedSupplies", d.name, d.count)),
-        ...recipeUseCounts.map((d) => row("RecipeUseCount", d.name, d.count, round2(d.avgCost))),
+        ...recipeUseCounts.map((d) => row("RecipeUseCount", d.name, d.count, d.avgCost === null ? "" : round2(d.avgCost))),
         ...contamRate.map((d) => row(`ContamRate(${groupMode})`, d.name, round2(d.rate), d.bad, d.total)),
         ...ttsSeries.map((d) => row(
           `TimeToStage(${groupMode})`,
@@ -2659,7 +2590,7 @@ for (let i = weeksBack - 1; i >= 0; i--) {
             showValues={showValues}
             valueFormatter={fmt$}
             axisFormatter={(value) => `$${fmtInt(value)}`}
-            series={[{ key: "Cost", name: "Grow cost", color: PALETTE.cost, formatter: fmt$ }]}
+            series={[{ key: "Cost", name: "Recorded grow cost", color: PALETTE.cost, formatter: fmt$ }]}
             emptyMessage="No grow cost data matches the current filters."
             nameLabel="Grow"
           />
@@ -2673,7 +2604,7 @@ for (let i = weeksBack - 1; i >= 0; i--) {
             valueFormatter={fmtInt}
             axisFormatter={fmtInt}
             series={[{ key: "count", name: "Grows using recipe", color: PALETTE.line, formatter: fmtInt }]}
-            tooltipLabelFormatter={(label, row) => row ? `${label} · Average cost ${fmt$(row.avgCost)}` : label}
+            tooltipLabelFormatter={(label, row) => row ? `${label} · Average cost ${row.avgCost === null ? "not recorded" : fmt$(row.avgCost)}` : label}
             emptyMessage="No recipe usage matches the current grow filters."
             nameLabel="Recipe"
           />
@@ -3265,11 +3196,11 @@ for (let i = weeksBack - 1; i >= 0; i--) {
 
         <div className="text-xs text-zinc-500 dark:text-zinc-400">
           {isPostProcessSection && activeSectionAllowed ? (
-            <>Post Processing activity: {postProcessAnalytics.activityMoveCount} matching outbound transaction{postProcessAnalytics.activityMoveCount === 1 ? "" : "s"}{(fromDate || toDate) ? ` · ${fromDate || "…"} → ${toDate || "…"}` : " · all history"}</>
+            <>Post Processing activity: {postProcessAnalytics.activityMoveCount} matching outbound transaction{postProcessAnalytics.activityMoveCount === 1 ? "" : "s"}{(fromDate || toDate) ? ` · ${fromDate || "…"} → ${toDate || "…"}` : " · all history"}{ppSummary.summaryFallbackLots > 0 ? ` · ${ppSummary.summaryFallbackLots} lot(s) include undated legacy summary residuals` : ""}{ppSummary.incompleteCostLots > 0 ? ` · ${ppSummary.incompleteCostLots} lot(s) have incomplete source costs; financial totals are partial` : ""}</>
           ) : !activeSectionAllowed ? (
             <>This workspace is locked. Basic cultivation summaries remain available in Overview and Cultivation.</>
           ) : usesGrowFilters ? (
-            <>Grow dataset: {filteredAll.length} matching grow{filteredAll.length === 1 ? "" : "s"} · {activeFiltered.length} active{strainFilter !== "All strains" ? ` · ${strainFilter}` : ""}{(fromDate || toDate) ? ` · ${fromDate || "…"} → ${toDate || "…"}` : ""}</>
+            <>Grow dataset: {filteredAll.length} matching grow{filteredAll.length === 1 ? "" : "s"} · {activeFiltered.length} active · {summarizeGrowCosts(filteredAll).missing} missing recorded cost{strainFilter !== "All strains" ? ` · ${strainFilter}` : ""}{(fromDate || toDate) ? ` · ${fromDate || "…"} → ${toDate || "…"}` : ""}</>
           ) : (
             <>Live inventory snapshot with {postProcessAnalytics.activityMoveCount} matching outbound transaction{postProcessAnalytics.activityMoveCount === 1 ? "" : "s"}.</>
           )}

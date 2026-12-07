@@ -15,13 +15,13 @@
   --accent-rgb: var(--_accent-rgb, 79,70,229);
 }
 
-.accent-bg { background-color: var(--_accent-600) !important; color: var(--_accent-on, #fff) !important; }
-.accent-bg:hover { background-color: var(--_accent-700, var(--_accent-600)) !important; }
+.accent-bg { background-color: var(--cnm-action-bg) !important; color: var(--cnm-action-on, #fff) !important; }
+.accent-bg:hover { background-color: var(--cnm-action-hover) !important; }
 .accent-text { color: var(--_accent-600) !important; }
 .accent-border { border-color: var(--_accent-600) !important; }
 .accent-chip {
-  background-color: var(--_accent-600) !important;
-  color: var(--_accent-on, #fff) !important;
+  background-color: var(--cnm-action-bg) !important;
+  color: var(--cnm-action-on, #fff) !important;
   border-color: var(--_accent-700, var(--_accent-600)) !important;
 }
 .accent-selected {

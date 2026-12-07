@@ -1,7 +1,10 @@
 // src/App.jsx
+import { STANDARD_GROW_FORMATS, getGrowDisplayType, growFormatKey } from "./lib/growRecipeChoices.mjs";
+import { growSpecies } from "./lib/harvestTrace.mjs";
 // release-v57-hardening
 import React, { useEffect, useMemo, useRef, useState, Suspense } from "react";
 import { Routes, Route, useLocation } from "react-router";
+import SandboxIssueReporter, { issueReporterEnabled } from "./components/ui/SandboxIssueReporter.jsx";
 import {
   auth,
   db,
@@ -19,6 +22,7 @@ import {
   deleteDoc,
   setDoc,
   getDoc,
+  serverTimestamp,
 } from "firebase/firestore";
 import { uploadStrainImageAsset } from "./lib/strain-image-storage";
 import {
@@ -51,6 +55,8 @@ import EditStageStatusModal from "./components/Grow/EditStageStatusModal";
 import DashboardStats from "./components/ui/DashboardStats";
 import SplashScreen from "./components/ui/SplashScreen";
 import { isActiveGrow, isArchivedish } from "./lib/growFilters";
+import { prepareStagePatch, prepareStageDateCorrection } from "./lib/stageDates.js";
+import { enqueueReusablesForGrow } from "./lib/clean-queue";
 import {
   SUBSCRIPTION_FEATURE_KEYS,
   SUBSCRIPTION_LIMIT_KEYS,
@@ -476,8 +482,9 @@ export default function App() {
         allowedTabs.add("admin");
       }
 
-      if (tab && allowedTabs.has(tab) && tab !== scanParamRef.current.tab) {
-        scanParamRef.current.tab = tab;
+      const tabKey = tab ? `${tab}::${nonce}` : null;
+      if (tab && allowedTabs.has(tab) && tabKey !== scanParamRef.current.tab) {
+        scanParamRef.current.tab = tabKey;
         setActiveTab(tab);
       }
 
@@ -551,38 +558,15 @@ export default function App() {
     return merged;
   };
 
-  const suppliesMap = useMemo(() => {
-    const arr = Array.isArray(supplies) ? supplies : [];
-    const m = new Map();
-    for (const s of arr) m.set(s.id, s);
-    return m;
-  }, [supplies]);
-
-  const recipesMap = useMemo(() => {
-    const arr = Array.isArray(recipes) ? recipes : [];
-    const m = new Map();
-    for (const r of arr) m.set(r.id, r);
-    return m;
-  }, [recipes]);
-
   const grows = useMemo(() => {
     const gs = Array.isArray(rawGrows) ? rawGrows : [];
-    return gs.map((g) => {
-      const r = g.recipeId ? recipesMap.get(g.recipeId) : null;
-      let computedCost = 0;
-      if (r && Array.isArray(r.items)) {
-        for (const it of r.items) {
-          const sup = suppliesMap.get(it.supplyId);
-          computedCost += Number(sup?.cost || 0) * Number(it.amount || 0);
-        }
-      }
-      const finalCost =
-        typeof g.cost === "number" && !Number.isNaN(g.cost)
-          ? g.cost
-          : Number(computedCost.toFixed(2));
-      return { ...g, recipeName: r?.name || g.recipeName || "", cost: finalCost };
-    });
-  }, [rawGrows, recipesMap, suppliesMap]);
+    const recipeById = new Map((recipes || []).map(r => [r.id, r]));
+    return gs.map(g => ({
+      ...g,
+      recipeName: g.recipeName || (typeof g.recipe === "string" ? g.recipe : "") || recipeById.get(g.recipeId)?.name || "",
+      scientificName: growSpecies(g, strains || []),
+    }));
+  }, [rawGrows, recipes, strains]);
 
   const activeGrowsBase = useMemo(() => grows.filter(isActiveGrow), [grows]);
   const archivedGrowsBase = useMemo(() => grows.filter(isArchivedish), [grows]);
@@ -610,7 +594,10 @@ export default function App() {
     { id: "Agar", icon: FlaskConical },
     { id: "LC", icon: TestTube },
     { id: "Grain Jar", icon: Wheat },
+    { id: "Grain Bag", icon: Wheat },
     { id: "Bulk", icon: Package },
+    { id: "Bulk Bag", icon: Package },
+    { id: "Bulk Tub", icon: Package },
   ];
 
   const STAGE_META = [
@@ -645,13 +632,15 @@ export default function App() {
   };
 
   const typeCounts = useMemo(() => {
-    const counts = { Agar: 0, LC: 0, "Grain Jar": 0, Bulk: 0, Other: 0 };
+    const counts = new Map(STANDARD_GROW_FORMATS.map(type => [type, 0]));
     for (const g of activeGrowsBase) {
       const status = String(g?.status || "").toLowerCase();
       if (status === "stored") continue;
       const st = normalizeStage(g?.stage);
       if (st === "Harvested") continue;
-      counts[normalizeType(g.type || g.growType)]++;
+      const format = getGrowDisplayType(g);
+      const key = [...counts.keys()].find(t => growFormatKey(t) === growFormatKey(format)) || format;
+      counts.set(key, (counts.get(key) || 0) + 1);
     }
     return counts;
   }, [activeGrowsBase]);
@@ -1141,77 +1130,26 @@ export default function App() {
     );
   };
 
-  const onUpdateStage = async (growId, nextStage) => {
-    if (!user) return;
-
-    let currentGrow = undefined;
-    try {
-      const arr = Array.isArray(rawGrows) ? rawGrows : [];
-      currentGrow = arr.find((x) => x.id === growId);
-    } catch {}
-
-    const isLocked = !!(
-      currentGrow &&
-      currentGrow.stageLocks &&
-      currentGrow.stageLocks[nextStage]
-    );
-    const hasDate = !!(
-      currentGrow &&
-      currentGrow.stageDates &&
-      currentGrow.stageDates[nextStage]
-    );
-
-    const todayLocal = new Date();
-    const yyyy = todayLocal.getFullYear();
-    const mm = String(todayLocal.getMonth() + 1).padStart(2, "0");
-    const dd = String(todayLocal.getDate()).padStart(2, "0");
-    const today = `${yyyy}-${mm}-${dd}`;
-
-    const patch = { stage: nextStage };
-    if (prefs.autoStampStageDates && !isLocked && !hasDate) {
-      patch[`stageDates.${nextStage}`] = today;
-    }
-
-    const transition = assertGrowReactivationAllowed(currentGrow, patch);
-    await writeGrowPatch(growId, patch, transition);
-
-    if (transition.reactivating) activeGrowUsageRef.current += 1;
-    if (transition.deactivating) {
-      activeGrowUsageRef.current = Math.max(0, activeGrowUsageRef.current - 1);
-    }
-
-    setRawGrows((prev) =>
-      (Array.isArray(prev) ? prev : []).map((g) => {
-        if (g.id !== growId) return g;
-        const nextDates = {
-          ...(g.stageDates || {}),
-          ...(prefs.autoStampStageDates && !isLocked && !hasDate ? { [nextStage]: today } : {}),
-        };
-        return { ...g, stage: nextStage, stageDates: nextDates };
-      })
-    );
+  const onUpdateStage = async (growId, nextStage, dateISO) => {
+    const patch = { stage: nextStage, updatedAt: serverTimestamp(), stageDates: {} };
+    if (dateISO) patch.stageDates = { [nextStage]: dateISO };
+    return onUpdateGrow(growId, patch);
   };
 
   const onUpdateStageDate = async (growId, stage, dateISO) => {
     if (!user) return;
     const ref = doc(db, "users", user.uid, "grows", growId);
-    const patch = {
-      [`stageDates.${stage}`]: dateISO || null,
-      [`stageLocks.${stage}`]: !!dateISO,
-    };
-    await updateDoc(ref, patch);
-    setRawGrows((prev) =>
-      (Array.isArray(prev) ? prev : []).map((g) => {
-        if (g.id !== growId) return g;
-        const nextLocks = { ...(g.stageLocks || {}), [stage]: !!dateISO };
-        const nextDates = { ...(g.stageDates || {}), [stage]: dateISO || "" };
-        return { ...g, stageLocks: nextLocks, stageDates: nextDates };
-      })
-    );
+    const snap = await getDoc(ref);
+    if (!snap.exists()) throw new Error("Grow no longer exists.");
+    const patch = prepareStageDateCorrection(snap.data(), stage, dateISO);
+    await updateDoc(ref, { ...patch, updatedAt: serverTimestamp() });
+    setRawGrows((prev) => (Array.isArray(prev) ? prev : []).map((g) => g.id === growId ? { ...g, ...patch } : g));
+    return patch;
   };
 
   const onUpdateStatus = async (growId, status) => {
     if (!user) return;
+    if (status === "Contaminated") return onUpdateGrow(growId, { stage: "Contaminated", status });
     const currentGrow = (Array.isArray(rawGrows) ? rawGrows : []).find(
       (grow) => grow.id === growId
     );
@@ -1232,25 +1170,31 @@ export default function App() {
 
   const onUpdateGrow = async (growId, patch) => {
     if (!user || !growId || !patch) return;
-    const currentGrow = (Array.isArray(rawGrows) ? rawGrows : []).find(
-      (grow) => grow.id === growId
-    );
-    const transition = assertGrowReactivationAllowed(currentGrow, patch);
-
-    await writeGrowPatch(growId, patch, transition);
-
-    if (transition.reactivating) activeGrowUsageRef.current += 1;
-    if (transition.deactivating) {
-      activeGrowUsageRef.current = Math.max(0, activeGrowUsageRef.current - 1);
+    let currentGrow = (Array.isArray(rawGrows) ? rawGrows : []).find((grow) => grow.id === growId);
+    if (patch.status === "Contaminated" && !patch.stage) patch = { ...patch, stage: "Contaminated" };
+    if (Object.prototype.hasOwnProperty.call(patch, "stage") || patch.stageDates) {
+      const snap = await getDoc(doc(db, "users", user.uid, "grows", growId));
+      if (!snap.exists()) throw new Error("Grow no longer exists.");
+      currentGrow = { id: growId, ...snap.data() };
+      // All stage changes share the same validation and atomic stage/date write.
+      if ((patch.stage && patch.stage !== currentGrow.stage) || patch.stageDates) {
+        patch = await prepareStagePatch(currentGrow, patch, { autoStamp: prefs.autoStampStageDates });
+      }
+      if (patch.stage !== currentGrow.stage && ["Harvested", "Consumed"].includes(patch.stage)) {
+        patch = { ...patch, status: "Archived", archived: true, archivedAt: serverTimestamp() };
+        if (patch.stage === "Harvested") patch.harvestedAt = currentGrow.harvestedAt || serverTimestamp();
+        else patch.consumedAt = currentGrow.consumedAt || serverTimestamp();
+      }
     }
-
-    setRawGrows((prev) =>
-      (Array.isArray(prev) ? prev : []).map((g) =>
-        g.id === growId
-          ? { ...g, ...transition.nextGrow, id: g.id }
-          : g
-      )
-    );
+    const transition = assertGrowReactivationAllowed(currentGrow, patch);
+    await writeGrowPatch(growId, patch, transition);
+    if (transition.reactivating) activeGrowUsageRef.current += 1;
+    if (transition.deactivating) activeGrowUsageRef.current = Math.max(0, activeGrowUsageRef.current - 1);
+    setRawGrows((prev) => (Array.isArray(prev) ? prev : []).map((g) => g.id === growId ? { ...g, ...transition.nextGrow, id: g.id } : g));
+    if (patch.stage === "Harvested" && currentGrow?.stage !== "Harvested") {
+      try { await enqueueReusablesForGrow(user.uid, growId); } catch (error) { console.warn("Cleanup queue:", error); }
+    }
+    return patch;
   };
 
   const validateCreateGrowBatch = (payloads = []) => {
@@ -1530,9 +1474,10 @@ export default function App() {
 
   return (
     <ConfirmProvider>
+      {issueReporterEnabled && <SandboxIssueReporter screen={activeTab} pathname={location.pathname} scannerOpen={showScanner} />}
       {showScanner && (
         <Suspense fallback={<div className="fixed inset-0 bg-black/30" />}>
-          <ScanBarcodeModal onClose={() => setShowScanner(false)} />
+          <ScanBarcodeModal grows={grows} onClose={() => setShowScanner(false)} />
         </Suspense>
       )}
 
@@ -1541,6 +1486,7 @@ export default function App() {
           grow={editingGrow}
           onUpdateStage={onUpdateStage}
           onUpdateStatus={onUpdateStatus}
+          onUpdateGrow={onUpdateGrow}
           onClose={() => setEditingGrow(null)}
         />
       )}
@@ -1557,6 +1503,7 @@ export default function App() {
             onCreateGrowBatch={onCreateGrowBatch}
             onValidateCreateBatch={validateCreateGrowBatch}
             onUpdateGrow={onUpdateGrow}
+            autoStampStageDates={prefs.autoStampStageDates}
             canUseSopWorkflows={canUseSopWorkflows}
             canGenerateSopTasks={canGenerateSopTasks}
             onSubscriptionFeatureBlocked={requestSubscriptionFeature}
@@ -1622,19 +1569,19 @@ export default function App() {
               className="min-h-screen bg-zinc-100 dark:bg-zinc-950 text-zinc-900 dark:text-white"
             >
               <header className="sticky top-0 z-30 bg-white/80 dark:bg-zinc-900/80 backdrop-blur border-b border-zinc-200 dark:border-zinc-800">
-                <div className="max-w-7xl mx-auto px-4 py-3 flex items-center gap-3">
+                <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center gap-3">
                   <h1 className="text-xl font-bold">Chaotic Neutral Tracker</h1>
                   <div className="ml-auto flex items-center gap-2">
                     <button
                       data-tour="scan"
                       onClick={() => setShowScanner(true)}
-                      className="chip chip--active text-sm"
+                      className="btn btn-accent"
                     >
                       Scan
                     </button>
                     <button
                       onClick={handleSignOut}
-                      className="px-3 py-1.5 rounded-lg bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-sm"
+                      className="btn"
                     >
                       Sign out
                     </button>
@@ -1687,8 +1634,8 @@ export default function App() {
                           <span className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">
                             Types
                           </span>
-                          {TYPE_META.map(({ id, icon: Icon }) => {
-                            const count = typeCounts[id] || 0;
+                          {[...typeCounts.entries()].map(([id, count]) => {
+                            const Icon = TYPE_META.find(type => type.id === id)?.icon || Package;
                             return (
                               <span key={id} className="chip">
                                 <Icon className="h-4 w-4" />
@@ -1762,7 +1709,9 @@ export default function App() {
                             }
                             showAddButton={false}
                             onUpdateStatus={onUpdateStatus}
+                            onUpdateStage={onUpdateStage}
                             onUpdateGrow={onUpdateGrow}
+                            autoStampStageDates={prefs.autoStampStageDates}
                             onValidateReactivationBatch={validateGrowReactivationBatch}
                             onReactivateGrowBatch={onReactivateGrowBatch}
                           />
@@ -1828,6 +1777,8 @@ export default function App() {
                         grows={grows}
                         onUpdateStage={onUpdateStage}
                         onUpdateStageDate={onUpdateStageDate}
+                        onAdvanceStageWithDate={onUpdateStage}
+                        onFinishHarvest={(id, date) => onUpdateStage(id, "Harvested", date)}
                       />
                     </div>
                   )}

@@ -470,7 +470,7 @@ export default function TaskManager(props) {
           <div className="text-sm text-gray-600 dark:text-gray-300">
             <span className="font-semibold">{stats.total}</span> tasks •
             <span className="ml-1 font-semibold">{stats.completionRate}%</span> complete •
-            <span className="ml-1">{stats.avgDelayHrs}h avg delay</span>
+            <span className="ml-1">{stats.avgDelayHrs < 0 ? `${Math.abs(stats.avgDelayHrs)}h avg early` : `${stats.avgDelayHrs}h avg delay`}</span>
           </div>
           <button
             className="btn btn-accent"
@@ -633,7 +633,7 @@ export default function TaskManager(props) {
             <button className="chip !px-2 !py-1 text-xs" onClick={() => bulkSnooze(60 * 24)}>
               Snooze +1d
             </button>
-            <button className="chip !px-2 !py-1 text-xs bg-red-600 text-white hover:bg-red-700" onClick={bulkDelete}>
+            <button className="btn btn-danger !px-2 text-xs" onClick={bulkDelete}>
               Delete
             </button>
           </div>
@@ -645,7 +645,7 @@ export default function TaskManager(props) {
         {filtered.map((t) => {
           const overdue = t.dueAt && new Date(t.dueAt) < new Date() && !t.completedAt;
           const pr = t.priority || "normal";
-          const prClass = pr === "high" ? "ring-2 ring-red-500" : pr === "low" ? "opacity-80" : "";
+          const prClass = "";
           const growName = t.growName || (t.growId ? growNameById[t.growId] : null);
 
           return (
@@ -659,20 +659,22 @@ export default function TaskManager(props) {
               }`}
             >
               <div className="flex items-start gap-3 w-full md:w-auto">
-                <input
-                  type="checkbox"
-                  checked={!!selected[t.id]}
-                  onChange={(e) => setSelected((s) => ({ ...s, [t.id]: e.target.checked }))}
-                />
-                <input
-                  type="checkbox"
-                  className="mt-1"
-                  checked={!!t.completedAt}
-                  onChange={() => toggleComplete(t)}
-                  title="Mark complete"
-                />
+                <div className="flex flex-col items-center gap-1 shrink-0 pt-1">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select task ${t.title}`}
+                    checked={!!selected[t.id]}
+                    onChange={(e) => setSelected((s) => ({ ...s, [t.id]: e.target.checked }))}
+                  />
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400">Select</span>
+                </div>
                 <div className="text-sm">
-                  <div className={`font-semibold ${t.completedAt ? "line-through" : ""}`}>{t.title}</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className={`font-semibold ${t.completedAt ? "line-through" : ""}`}>{t.title}</div>
+                    {pr === "high" && <span className="text-xs font-medium text-red-700 dark:text-red-300">High priority</span>}
+                    {pr === "low" && <span className="text-xs text-zinc-500 dark:text-zinc-400">Low priority</span>}
+                    {t.completedAt && <span className="text-xs text-emerald-700 dark:text-emerald-300">Completed</span>}
+                  </div>
                   <div className="text-gray-500 dark:text-gray-400">
                     {t.growId ? (
                       <span className="mr-2">
@@ -725,7 +727,10 @@ export default function TaskManager(props) {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className={t.completedAt ? "btn" : "btn btn-accent"} onClick={() => toggleComplete(t)}>
+                  {t.completedAt ? "Reopen task" : "Mark complete"}
+                </button>
                 {!!t.repeatInterval && (
                   <button
                     className="chip chip--active !px-2 !py-1 text-xs"
@@ -745,7 +750,7 @@ export default function TaskManager(props) {
                 >
                   +1d
                 </button>
-                <button className="chip !px-2 !py-1 text-xs bg-red-600 text-white hover:bg-red-700" onClick={() => onDelete && onDelete(t.id)}>
+                <button className="btn btn-danger !px-2 text-xs" onClick={() => onDelete && onDelete(t.id)}>
                   Delete
                 </button>
               </div>

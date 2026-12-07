@@ -1,4 +1,5 @@
 // src/components/Grow/LabelPrint.jsx
+import { getGrowDisplayType } from "../../lib/growRecipeChoices.mjs";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import { db, auth } from "../../firebase-config";
@@ -125,7 +126,7 @@ const getInoc = (g) => {
   return normalizeDate10(isoInside);
 };
 
-const getType = (g) => toText(g?.type ?? g?.growType ?? g?.container ?? g?.kind ?? g?.category);
+const getType = (g) => g?.growFormat ? getGrowDisplayType(g) : toText(g?.type ?? g?.growType ?? g?.container ?? g?.kind ?? g?.category);
 
 /** ---------- Stored Items helpers ---------- */
 const isActiveLibraryItem = (it) => {

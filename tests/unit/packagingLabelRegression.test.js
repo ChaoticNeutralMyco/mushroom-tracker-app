@@ -379,7 +379,7 @@ describe("label subscription boundary regression", () => {
       "if (!uid || !canUsePostProcessLabels)"
     );
     expect(labelPrintWrapperSource).toMatch(
-      /const finishedGoodsSource = canUsePostProcessLabels\s*\?/
+      /const finishedGoodsSource = useMemo\(\(\) => canUsePostProcessLabels\s*\?/
     );
     expect(labelPrintWrapperSource).toContain(
       "finishedGoods={canUsePostProcessLabels ? finishedGoodsBuckets.active : []}"

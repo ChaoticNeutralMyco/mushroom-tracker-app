@@ -1,4 +1,7 @@
 // src/lib/postprocess.js
+import { actualHarvestDate, harvestFlushes, harvestTotals, harvestTraceFromGrow, combineHarvestTrace, traceForExistingLot } from "./harvestTrace.mjs";
+import { lockedLotUnitCost } from "./inventoryAccounting.mjs";
+import { money as recordedMoney, recordedGrowCost } from "./growCost.mjs";
 // postprocess-v43-external-distribution-qc-release-boundaries
 // postprocess-v42-transactional-accounting-authority
 // postprocess-v41-package-qc-release-boundaries
@@ -68,42 +71,29 @@ function deriveMsrpFromUnitCost(unitCost, desiredMarginPercent = MSRP_DEFAULT_MA
   return roundCurrency(normalizedUnitCost / (1 - marginPct / 100));
 }
 
-function getLotUnitCost(lot = {}) {
-  const explicit = valueOrFallback(
-    lot?.costs?.unitCost,
-    lot?.unitCost,
-    lot?.costPerUnit,
-    lot?.priceLockedPerUnit,
-    lot?.pricing?.unitCost
-  );
-  const numericExplicit = sanitizeCurrency(explicit);
-  if (numericExplicit > 0) return numericExplicit;
-
-  const total = sanitizeCurrency(
-    valueOrFallback(
-      lot?.costs?.batchTotalCost,
-      lot?.batchTotalCost,
-      lot?.costs?.totalCost,
-      lot?.totalCost,
-      lot?.pricing?.batchTotalCost
-    )
-  );
-  const qty = sanitizePositiveNumber(valueOrFallback(lot?.initialQuantity, lot?.quantity, lot?.count));
-  if (total > 0 && qty > 0) return roundCurrency(total / qty);
-
-  return 0;
-}
+function getLotUnitCost(lot = {}) { return roundCurrency(lockedLotUnitCost(lot) ?? 0); }
 
 function getGrowBatchTotalCost(grow = {}) {
-  return sanitizeCurrency(
-    valueOrFallback(
-      grow?.postProcessCost,
-      grow?.totalCost,
-      grow?.accumulatedCost,
-      grow?.recipeCost,
-      grow?.cost
-    )
-  );
+  return recordedMoney(grow.postProcessCost) ?? recordedMoney(grow.totalCost) ??
+    recordedMoney(grow.accumulatedCost) ?? recordedGrowCost(grow) ?? recordedMoney(grow.recipeCost);
+}
+
+// For legacy inputs, resolve missing metadata only through recorded grow IDs.
+// No migration, no speculative dates or name-based links.
+async function hydrateHarvestTrace(userId, lot) {
+  const ids = extractGrowIdsFromLot(lot);
+  if (!ids.length || (safeArray(lot.harvestDates).length && safeArray(lot.sourceSpecies).length)) return lot;
+  const grows = await Promise.all(ids.map(async id => {
+    const snap = await getDoc(doc(db, "users", userId, "grows", id));
+    if (!snap.exists()) return null;
+    const grow = { id, ...snap.data() };
+    if (!grow.scientificName && !grow.species && grow.strainId) {
+      const strain = await getDoc(doc(db, "users", userId, "strains", grow.strainId));
+      if (strain.exists()) grow.scientificName = strain.data()?.scientificName || "";
+    }
+    return grow;
+  }));
+  return traceForExistingLot(lot, grows.filter(Boolean));
 }
 
 function buildPricingSnapshot({
@@ -397,18 +387,8 @@ export function getGrowLabel(grow = {}) {
   );
 }
 
-export function getGrowFlushes(grow = {}) {
-  if (Array.isArray(grow?.flushes)) return grow.flushes;
-  if (Array.isArray(grow?.harvest?.flushes)) return grow.harvest.flushes;
-  return [];
-}
-
-export function getGrowDryTotal(grow = {}) {
-  const flushes = getGrowFlushes(grow);
-  const flushDry = flushes.reduce((sum, flush) => sum + (Number(flush?.dry) || 0), 0);
-  if (flushDry > 0) return Math.round(flushDry * 1000) / 1000;
-  return Math.round((Number(grow?.dryYield) || 0) * 1000) / 1000;
-}
+export function getGrowFlushes(grow = {}) { return harvestFlushes(grow); }
+export function getGrowDryTotal(grow = {}) { return harvestTotals(grow).Dry; }
 
 export function getLatestFlushDate(grow = {}) {
   const flushes = getGrowFlushes(grow);
@@ -423,20 +403,7 @@ export function getLatestFlushDate(grow = {}) {
   return latest ? toLocalYYYYMMDD(latest) : "";
 }
 
-export function getGrowHarvestDate(grow = {}) {
-  const parsedDirect = parseAnyDate(
-    grow?.stageDates?.Harvested ||
-      grow?.harvestedDate ||
-      grow?.harvestDate ||
-      grow?.harvestedAt ||
-      grow?.updatedAt ||
-      null
-  );
-  if (parsedDirect) return toLocalYYYYMMDD(parsedDirect);
-  const latestFlush = getLatestFlushDate(grow);
-  if (latestFlush) return latestFlush;
-  return toLocalYYYYMMDD(new Date());
-}
+export function getGrowHarvestDate(grow = {}) { return actualHarvestDate(grow); }
 
 export function isHarvestComplete(grow = {}) {
   const stage = String(grow?.stage || "").toLowerCase();
@@ -1430,6 +1397,8 @@ function extractGrowIdsFromLot(lot = {}) {
     ...(Array.isArray(lot?.originGrowIds) ? lot.originGrowIds : []),
     ...(Array.isArray(lot?.sourceGrowIds) ? lot.sourceGrowIds : []),
     lot?.sourceGrowId,
+    ...safeArray(lot?.traceability?.sourceGrowIds),
+    ...safeArray(lot?.traceability?.originGrowIds),
   ]);
 }
 
@@ -1456,7 +1425,7 @@ export async function createDryLotFromGrow({ userId, grow }) {
   const lotSnap = await getDoc(lotRef);
 
   const today = toLocalYYYYMMDD(new Date());
-  const harvestedDate = getGrowHarvestDate(grow) || today;
+  const harvestedDate = getGrowHarvestDate(grow);
   const linkUpdate = buildGrowDryLotLinkUpdate({
     lotId,
     linkedDate: today,
@@ -1481,7 +1450,8 @@ export async function createDryLotFromGrow({ userId, grow }) {
 
   const label = getGrowLabel(grow);
   const strain = grow?.strain || grow?.strainName || "";
-  const sourceBatchTotalCost = getGrowBatchTotalCost(grow);
+  const recordedCost = getGrowBatchTotalCost(grow);
+  const sourceBatchTotalCost = recordedCost ?? 0;
   const sourceUnitCost = dryTotal > 0 ? roundCurrency(sourceBatchTotalCost / dryTotal) : 0;
 
   const batch = writeBatch(db);
@@ -1497,7 +1467,8 @@ export async function createDryLotFromGrow({ userId, grow }) {
     name: buildDryLotName(grow),
     growLabel: label,
     strain,
-    harvestedDate,
+    ...harvestTraceFromGrow(grow),
+    sourceCostIncomplete: recordedCost === null,
     unit: "g",
     initialQuantity: dryTotal,
     allocatedQuantity: 0,
@@ -1530,7 +1501,8 @@ export async function createDryLotFromGrow({ userId, grow }) {
       sourceType: "grow",
       quantity: dryTotal,
       unit: "g",
-      date: harvestedDate || today,
+      date: today,
+      harvestedDate,
       note: "Dry material lot created from harvested grow.",
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1610,7 +1582,7 @@ export async function createExtractionBatch({
   let inputDryTotal = 0;
 
   for (const entry of lotEntries) {
-    const lot = entry.snap.data() || {};
+    const lot = await hydrateHarvestTrace(userId, entry.snap.data() || {});
     if (String(lot?.lotType || "").trim().toLowerCase() !== "dry_material") {
       throw new Error("Extraction batches can only consume dry-material lots.");
     }
@@ -1638,6 +1610,8 @@ export async function createExtractionBatch({
       strain: lot?.strain || "",
       sourceGrowId: lot?.sourceGrowId || null,
       originGrowIds: growIds,
+      ...combineHarvestTrace([lot]),
+      sourceCostIncomplete: lot.sourceCostIncomplete === true,
       quantity: entry.quantity,
       unit: lot?.unit || "g",
       unitCost,
@@ -1718,6 +1692,8 @@ export async function createExtractionBatch({
     outputLots,
     sourceGrowIds: uniqueGrowIds,
     originGrowIds: uniqueOriginGrowIds,
+    ...combineHarvestTrace(enrichedInputs),
+    sourceCostIncomplete: enrichedInputs.some(input => input.sourceCostIncomplete === true),
     strains: uniqueStrains,
     inputDryTotal,
     inputUnit: "g",
@@ -1768,6 +1744,8 @@ export async function createExtractionBatch({
       sourceBatchId: batchRef.id,
       sourceGrowIds: uniqueGrowIds,
       originGrowIds: uniqueOriginGrowIds,
+      ...combineHarvestTrace(enrichedInputs),
+      sourceCostIncomplete: enrichedInputs.some(input => input.sourceCostIncomplete === true),
       name: outputLots[0].name,
       batchName: finalBatchName,
       extractionType: normalizedExtractionType,
@@ -1914,6 +1892,8 @@ export async function finalizeExtractionBatchOutput({
     sourceBatchId: batchRef.id,
     sourceGrowIds: Array.isArray(batchData?.sourceGrowIds) ? batchData.sourceGrowIds : [],
     originGrowIds: Array.isArray(batchData?.originGrowIds) ? batchData.originGrowIds : [],
+    ...combineHarvestTrace([await hydrateHarvestTrace(userId, batchData), ...safeArray(batchData?.inputLots)]),
+    sourceCostIncomplete: batchData.sourceCostIncomplete === true || safeArray(batchData?.inputLots).some(input => input.sourceCostIncomplete === true),
     name: outputLotName,
     batchName: batchData?.name || outputLotName,
     extractionType: batchData?.extractionType || "other",
@@ -2129,7 +2109,7 @@ export async function createProductBatch({
     const lotUpdates = [];
 
     for (const entry of lotSnapshots) {
-      const lot = entry.snap.data() || {};
+      const lot = await hydrateHarvestTrace(userId, entry.snap.data() || {});
       const lotType = String(lot?.lotType || "").trim().toLowerCase();
       if (lotType !== "dry_material" && lotType !== "extract") {
         throw new Error("Production batches can only consume dry material or extract lots.");
@@ -2172,6 +2152,8 @@ export async function createProductBatch({
         strain: lot?.strain || "",
         sourceGrowId: lot?.sourceGrowId || null,
         originGrowIds: growIds,
+        ...combineHarvestTrace([lot]),
+        sourceCostIncomplete: lot.sourceCostIncomplete === true,
         quantity: entry.quantity,
         unit: lot?.unit || (lotType === "extract" ? "mL" : "g"),
         unitCost,
@@ -2339,6 +2321,8 @@ export async function createProductBatch({
         : [],
       sourceGrowIds: uniqueGrowIds,
       originGrowIds: uniqueOriginGrowIds,
+      ...combineHarvestTrace(enrichedInputs),
+      sourceCostIncomplete: enrichedInputs.some(input => input.sourceCostIncomplete === true),
       strains: uniqueStrains,
       inputQuantityTotal: sanitizePositiveNumber(totalInputQuantity),
       expectedOutputCount: normalizedExpectedOutputCount,
@@ -2419,6 +2403,8 @@ export async function createProductBatch({
         sourceBatchId: batchRef.id,
         sourceGrowIds: uniqueGrowIds,
         originGrowIds: uniqueOriginGrowIds,
+        ...combineHarvestTrace(enrichedInputs),
+        sourceCostIncomplete: enrichedInputs.some(input => input.sourceCostIncomplete === true),
         name: finalLotName,
         batchName: finalBatchName,
         productType: meta.key,
@@ -2693,7 +2679,8 @@ export async function finalizeProductBatchOutput({
       method: safeString(batchData?.method),
       strain: strains.join(", "),
       strains,
-      species: safeString(batchData?.species),
+      ...combineHarvestTrace([await hydrateHarvestTrace(userId, batchData), ...inputLots]),
+      sourceCostIncomplete: batchData.sourceCostIncomplete === true || inputLots.some(input => input.sourceCostIncomplete === true),
       unit: meta.outputUnit,
       unitLabel: meta.pieceLabelPlural,
       initialQuantity: outputCount,
@@ -2996,6 +2983,7 @@ export async function createPackagedFinishedLot({
     const sourceLotIds = uniqueStrings([sourceLotId, ...safeArray(parentTraceability.sourceLotIds), ...safeArray(source?.sourceLotIds)]);
     const sourceBatchIds = uniqueStrings([source?.sourceBatchId, ...safeArray(parentTraceability.sourceBatchIds)]);
 
+    const sourceHarvestTrace = combineHarvestTrace([await hydrateHarvestTrace(userId, source)]);
     const sourceLabelMetadata = source?.labelMetadata && typeof source.labelMetadata === "object" ? source.labelMetadata : {};
     const gramsPerUnit = averageItemWeightG;
     const estimatedCapsulesPerPackage = normalizedCapsulesPerPackage > 0
@@ -3140,6 +3128,8 @@ export async function createPackagedFinishedLot({
       sourceGrowId: childSourceGrowIds[0] || source?.sourceGrowId || null,
       sourceGrowIds: childSourceGrowIds,
       originGrowIds: childOriginGrowIds,
+      ...sourceHarvestTrace,
+      sourceCostIncomplete: source.sourceCostIncomplete === true,
       name: childName,
       batchName: source?.batchName || source?.name || childName,
       lotCode: finalLotCode,
@@ -4874,6 +4864,8 @@ export async function mergeMaterialLots({
       sourceGrowId: mergedSourceGrowIds[0] || baseLot?.sourceGrowId || null,
       sourceGrowIds: mergedSourceGrowIds,
       originGrowIds: mergedOriginGrowIds,
+      ...combineHarvestTrace(await Promise.all(lots.map(lot => hydrateHarvestTrace(userId, lot)))),
+      sourceCostIncomplete: lots.some(lot => lot.sourceCostIncomplete === true),
       strain: mergedStrain || baseLot?.strain || "",
       initialQuantity: totalQuantity,
       allocatedQuantity: 0,
@@ -5411,7 +5403,7 @@ export async function createReworkBatch({
     let inputMaterialCostTotal = 0;
 
     for (const entry of lotSnapshots) {
-      const lot = entry.snap.data() || {};
+      const lot = await hydrateHarvestTrace(userId, entry.snap.data() || {});
       if (!isFinishedGoodsLot(lot)) throw new Error("Rework batches can only consume finished goods lots.");
       const available = getLotAvailableQuantity(lot);
       if (entry.quantity > available) {
@@ -5443,6 +5435,8 @@ export async function createReworkBatch({
         strain: lot?.strain || "",
         sourceGrowId: growIds[0] || null,
         originGrowIds: growIds,
+        ...combineHarvestTrace([lot]),
+        sourceCostIncomplete: lot.sourceCostIncomplete === true,
         quantity: entry.quantity,
         unit: safeString(lot?.unit) || meta.outputUnit,
         unitCost,
@@ -5511,6 +5505,8 @@ export async function createReworkBatch({
       outputLots: outputLotRef ? [{ lotId: outputLotRef.id, lotType: meta.lotType, name: finalLotName, quantity: normalizedOutputCount, unit: meta.outputUnit }] : [],
       sourceGrowIds: uniqueGrowIds,
       originGrowIds: uniqueOriginGrowIds,
+      ...combineHarvestTrace(enrichedInputs),
+      sourceCostIncomplete: enrichedInputs.some(input => input.sourceCostIncomplete === true),
       strains: uniqueStrains,
       inputQuantityTotal: sanitizePositiveNumber(totalInputQuantity),
       expectedOutputCount: normalizedExpectedOutputCount,
@@ -5581,6 +5577,8 @@ export async function createReworkBatch({
         sourceBatchId: batchRef.id,
         sourceGrowIds: uniqueGrowIds,
         originGrowIds: uniqueOriginGrowIds,
+        ...combineHarvestTrace(enrichedInputs),
+        sourceCostIncomplete: enrichedInputs.some(input => input.sourceCostIncomplete === true),
         name: finalLotName,
         batchName: finalBatchName,
         productType: meta.key,

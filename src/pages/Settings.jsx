@@ -1474,7 +1474,7 @@ export default function Settings({
                 <div>
                   <div className="text-sm font-medium">Automatically stamp stage dates</div>
                   <div className="text-xs text-slate-500 dark:text-slate-400">
-                    Records today&apos;s date the first time a grow enters a stage, unless that stage date is locked.
+                    Records today&apos;s date for a new stage. When off, a valid date must be entered manually. Previously missing dates always require review.
                   </div>
                 </div>
                 <div className="flex gap-2">
@@ -1928,7 +1928,7 @@ export default function Settings({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                className="btn-accent"
+                className="btn btn-accent"
                 onClick={handleExportJSON}
                 disabled={busy}
               >
@@ -1969,7 +1969,7 @@ export default function Settings({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                className="btn-outline"
+                className="btn"
                 onClick={resetAppPreferences}
                 disabled={busy}
               >
@@ -1980,12 +1980,12 @@ export default function Settings({
               </button>
 
               {/* NEW: Delete Grow Data Only */}
-              <button type="button" className="btn-accent" onClick={handleDeleteGrowOnly} disabled={busy}>
+              <button type="button" className="btn btn-danger" onClick={handleDeleteGrowOnly} disabled={busy}>
                 Delete Grow Data Only
               </button>
 
               {/* Updated: Delete All Data opens modal */}
-              <button type="button" className="btn-accent" onClick={handleDeleteAll} disabled={busy}>
+              <button type="button" className="btn btn-danger" onClick={handleDeleteAll} disabled={busy}>
                 Delete All Data
               </button>
             </div>
@@ -1999,7 +1999,7 @@ export default function Settings({
       {/* Delete-All Modal with Backup + Type-to-Confirm */}
       {showDeleteAllModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-          <div className="w-full max-w-md rounded-lg bg-white p-6 shadow-lg dark:bg-zinc-900">
+          <div className="w-full max-w-md cnm-dialog rounded-2xl bg-white p-6 shadow-lg dark:bg-zinc-900 max-h-[90dvh] overflow-y-auto">
             <h3 className="text-lg font-semibold text-rose-600 dark:text-rose-400">Delete ALL Data</h3>
             <p className="mt-2 text-sm text-zinc-700 dark:text-zinc-300">
               This will permanently delete <strong>all</strong> app data and uploaded Storage files. The JSON backup can restore database records, but it does not contain the uploaded image files themselves.
@@ -2027,7 +2027,7 @@ export default function Settings({
               />
             </div>
 
-            <div className="mt-5 flex justify-end gap-2">
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
               <button
                 className="btn-outline"
                 onClick={() => {
@@ -2038,7 +2038,7 @@ export default function Settings({
                 Cancel
               </button>
               <button
-                className="btn bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50"
+                className="btn btn-danger"
                 disabled={busy || typedConfirm !== "DELETE"}
                 onClick={confirmDeleteAll}
               >

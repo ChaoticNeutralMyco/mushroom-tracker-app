@@ -1,6 +1,6 @@
 {
   "name": "mushroom-grow-tracker",
-  "version": "1.1.6",
+  "version": "1.1.7",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
@@ -10,7 +10,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "preview:ci": "npm run build && vite preview --host 127.0.0.1 --port 5173 --strictPort",
     "preflight": "npm run check && npm run test:e2e:list",
-    "release:check": "npm run build && npm run test:integration && npm run test:e2e:list && npm run test:subscription",
+    "release:check": "npm run build && npm run test:integration && npm run test:e2e:list && npm run test:subscription && npm run test:record-integrity",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
@@ -37,7 +37,8 @@
     "functions:install": "npm --prefix functions install",
     "test:subscription:backend:unit": "npm --prefix functions run check && npm --prefix functions test",
     "test:subscription:backend:emulator": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-subscription-backend.ps1",
-    "test:subscription:backend": "npm run test:subscription:backend:unit && npm run test:subscription:backend:emulator"
+    "test:subscription:backend": "npm run test:subscription:backend:unit && npm run test:subscription:backend:emulator",
+    "test:record-integrity": "node --test tests/unit/stageDates.test.mjs tests/unit/scanLabel.test.mjs tests/unit/issueScreenshot.test.mjs tests/unit/recordIntegrity.test.mjs tests/unit/growRecipeChoices.test.mjs"
   },
   "dependencies": {
     "@capacitor/core": "8.5.0",
@@ -79,12 +80,9 @@
     "node": ">=24 <25"
   },
   "mycoReleaseNotes": [
-    "Official public download center with live release information.",
-    "Default-enabled automatic native updates.",
-    "Android background update checks and verified APK downloads.",
-    "Android update notifications and installation controls.",
-    "Windows automatic signed updates at application startup.",
-    "Persistent automatic update opt-out preference.",
-    "Improved Application and Updates settings."
+    "More consistent stage dates and historical record editing.",
+    "Separate physical grow formats and recipe selection, with clearer filters and labels.",
+    "Improved mobile layout, confirmation dialogs and label scanning.",
+    "Historical cost, harvest provenance and inventory analytics corrections."
   ]
 }

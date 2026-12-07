@@ -502,17 +502,11 @@ function getNextLotStatus(nextRemaining, initial) {
 }
 
 function getLotUnitCost(lot = {}) {
-  const explicit = sanitizeCurrency(
-    valueOrFallback(
-      lot?.costs?.unitCost,
-      lot?.unitCost,
-      lot?.costPerUnit,
-      lot?.priceLockedPerUnit,
-      lot?.pricing?.unitCost
-    )
-  );
-
-  if (explicit > 0) return explicit;
+  for (const value of [lot?.package?.costPerPackage, lot?.package?.totalCostPerPackage,
+    lot?.costs?.unitCost, lot?.unitCost, lot?.costPerUnit, lot?.priceLockedPerUnit, lot?.pricing?.unitCost]) {
+    if ((typeof value === "number" || (typeof value === "string" && value.trim())) &&
+        Number.isFinite(Number(value)) && Number(value) >= 0) return sanitizeCurrency(value);
+  }
 
   const total = sanitizeCurrency(
     valueOrFallback(
@@ -1657,6 +1651,7 @@ export async function recordFinishedInventoryMovementTrusted({
       unit: lot?.unit || "count",
       date,
       revenue: resolvedRevenue,
+      packageUnitCost,
       pricePerUnit:
         resolvedPricePerUnit,
       defaultPricePerUnit:
