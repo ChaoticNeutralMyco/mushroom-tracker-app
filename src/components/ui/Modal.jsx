@@ -49,6 +49,8 @@ export default function Modal({
 }) {
   const overlayRef = useRef(null);
   const containerRef = useRef(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
 
   // Tie page lock strictly to `open`, with cleanup on unmount.
   useEffect(() => {
@@ -62,6 +64,7 @@ export default function Modal({
   useEffect(() => {
     if (!open) return;
 
+    const previousFocus = document.activeElement;
     const trapFocus = (e) => {
       if (e.key !== "Tab") return;
       const root = containerRef.current;
@@ -90,7 +93,7 @@ export default function Modal({
     };
 
     const onKey = (e) => {
-      if (e.key === "Escape") onClose?.();
+      if (e.key === "Escape") closeRef.current?.();
       trapFocus(e);
     };
 
@@ -101,8 +104,11 @@ export default function Modal({
     );
     firstFocusable?.focus();
 
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -124,15 +130,16 @@ export default function Modal({
         role="dialog"
         aria-modal="true"
         aria-label={title || "Dialog"}
-        className={`w-full ${sizeClass} my-6 rounded-2xl shadow-2xl border border-zinc-200/70 dark:border-zinc-800/70 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 flex flex-col ${className}`}
+        className={`w-full ${sizeClass} my-6 cnm-dialog rounded-2xl shadow-2xl border border-zinc-200/70 dark:border-zinc-800/70 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 flex flex-col ${className}`}
         // IMPORTANT: no overflow on the content container to avoid a second scrollbar.
       >
         {(title || onClose) && (
-          <div className="sticky top-0 z-10 flex items-center gap-2 px-5 py-4 border-b border-zinc-200/70 dark:border-zinc-800/70 bg-white/90 dark:bg-zinc-900/90 backdrop-blur">
+          <div className="cnm-dialog-header sticky top-0 z-10 flex items-center gap-2 px-5 py-4 border-b border-zinc-200/70 dark:border-zinc-800/70 bg-white/90 dark:bg-zinc-900/90 backdrop-blur">
             <h2 className="text-lg font-semibold flex-1">{title}</h2>
             <button
               onClick={onClose}
-              className="px-3 py-1.5 rounded-lg bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-sm"
+              className="btn"
+              type="button"
             >
               Close
             </button>

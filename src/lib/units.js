@@ -29,12 +29,51 @@ const SYN = {
   unit: "count",
   units: "count",
   qty: "count",
+  piece: "count",
+  pieces: "count",
+  pc: "count",
+  pcs: "count",
+  each: "count",
+  item: "count",
+  items: "count",
+  bag: "count",
+  bags: "count",
+  jar: "count",
+  jars: "count",
+  dish: "count",
+  dishes: "count",
+  plate: "count",
+  plates: "count",
+  bottle: "count",
+  bottles: "count",
+  tube: "count",
+  tubes: "count",
+  vial: "count",
+  vials: "count",
+  container: "count",
+  containers: "count",
+  lid: "count",
+  lids: "count",
+  label: "count",
+  labels: "count",
+
 };
 
 export function canonicalUnit(u) {
   if (!u) return "";
   const key = String(u).trim().toLowerCase();
   return SYN[key] || key;
+}
+
+// Physical items are indivisible; labor, mass and volume remain fractional.
+export function isWholeCountUnit(unit) {
+  return canonicalUnit(unit) === "count";
+}
+
+export function roundRecipeQuantity(amount, unit) {
+  const value = Number(amount);
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return isWholeCountUnit(unit) ? Math.max(1, Math.ceil(value - Number.EPSILON * Math.max(1, value))) : value;
 }
 
 function group(u) {
@@ -125,5 +164,5 @@ export function formatAmount(n) {
   const fixed =
     abs >= 100 ? v.toFixed(0) : abs >= 10 ? v.toFixed(1) : v.toFixed(2);
   // trim trailing zeros
-  return fixed.replace(/\.?0+$/, "");
+  return fixed.includes(".") ? fixed.replace(/0+$/, "").replace(/\.$/, "") : fixed;
 }

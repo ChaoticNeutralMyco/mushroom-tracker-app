@@ -2,10 +2,9 @@
 
 # Chaotic Neutral Myco Tracker
 
-**Current version:** v1.1.4  
-**Latest feature milestone:** v1.1.0 SOP Workflow Operations  
-**Latest release maintenance:** v1.1.4 Android release workflow hardening<br />
-**Status:** Web, desktop, and Android build configurations are active. Local build, Playwright discovery, and subscription-unit validation are passing.
+**Current version:** v1.1.6  
+**Current development:** post-v1.1.6 refinement (see Unreleased in CHANGELOG.md).  
+**Platforms:** Web, Windows desktop and Android. Native release packages are published separately from web deployments.
 
 Chaotic Neutral Myco Tracker is a full-stack cultivation notebook for mushroom growers. It combines **grow tracking, SOP/workflow tools, inventory/COG, strain profiles, tasks, analytics, photos, contamination logging, printable SOPs, and backups** into one app built with React, Firebase, Capacitor Android tooling, and a Tauri Windows client.
 
@@ -19,13 +18,27 @@ This repo powers:
 
 ---
 
-## Current pre-release hardening
+## Current development (post-v1.1.6)
 
-The current working tree includes an unreleased hardening pass that reconnects SOP operations, normalizes legacy recipe tags, persists stage environment targets, removes diagnostic-only camera/public routes, strengthens Git/Vercel exclusions, and fixes the Strain Library species-field blur handler. See the **Unreleased** section in `CHANGELOG.md`.
+- Separate grow format and recipe selection, with stage-date editing and lifecycle checks.
+- Recipe validation on create/edit, live scaled previews and a read-only all-recipes validation report.
+- Saved-recipe-based calculators with inventory and costing comparisons; whole-count container rounding.
+- Inventory consumption, harvest traceability and finished-inventory cost accounting corrections.
+- Scanner, labels, grow views, analytics, tasks and modal layout refinements.
+- Sandbox issue reporting is development-only and requires explicit sandbox and emulator settings.
 
 ## What changed in v1.1.x
 
-The v1.1.x line completed the SOP/workflow operations milestone and cleaned up public project metadata and release automation.
+### v1.1.6
+
+- Official download center with live release information.
+- Default-enabled native update checks, Android download/installation controls and Windows signed startup updates.
+- Persistent automatic-update preference.
+
+### v1.1.5
+
+- Unified application update checks and native improvements.
+- Mobile scanner, grow, inventory and label layout improvements.
 
 ### v1.1.4
 
@@ -90,9 +103,9 @@ The v1.1.x line completed the SOP/workflow operations milestone and cleaned up p
 
 ### SOP / Workflow Toolkit
 
-- Workflow templates for Agar, LC, Grain, and Bulk processes.
+- User-created, saved workflows for Agar, LC, Grain and Bulk processes; templates are not automatically seeded.
 - Clean-work checklists for SAB / FFU style workflows.
-- Recipe and SOP calculators for common workflow math.
+- Saved-recipe scaling, inventory comparisons and cost previews.
 - Printable SOP packets from workflow templates.
 - Start new grows directly from SOP templates.
 - Optional task generation from SOP templates.
@@ -108,7 +121,7 @@ The v1.1.x line completed the SOP/workflow operations milestone and cleaned up p
 ### Cost of Goods and Inventory
 
 - Supply inventory with quantity, unit, and cost tracking.
-- Recipe builder using supplies.
+- Recipe builder using supplies, with live validation and a read-only audit of existing recipes.
 - Automatic inventory deduction when recipes are used.
 - Cost roll-up from parent grows.
 - Inventory history and audit-style exports.
@@ -149,8 +162,8 @@ The v1.1.x line completed the SOP/workflow operations milestone and cleaned up p
 
 ## Tech Stack
 
-- **Frontend:** React 18, Vite, Tailwind CSS, Recharts.
-- **Backend:** Firebase Auth, Firestore, and Storage.
+- **Frontend:** React 19, Vite 8, Tailwind CSS 4, Recharts 3.
+- **Backend:** Firebase Auth, Firestore, Storage and callable Cloud Functions (Node 22).
 - **Desktop:** Tauri v2, WebView2, NSIS installer.
 - **Android:** Capacitor, Gradle, Android SDK.
 - **Testing:** Playwright E2E regression coverage.
@@ -162,7 +175,7 @@ The v1.1.x line completed the SOP/workflow operations milestone and cleaned up p
 
 ### Prerequisites
 
-- Node.js 20, 22, or 24
+- Node.js 24 for frontend tooling; Node.js 22 for Firebase Functions runtime
 - npm
 - Git
 - Rust toolchain and Cargo for desktop builds
@@ -173,7 +186,7 @@ The v1.1.x line completed the SOP/workflow operations milestone and cleaned up p
 ### Install dependencies
 
 ```bash
-npm install
+npm ci
 ```
 
 ### Run the web app locally
@@ -249,12 +262,19 @@ npm run android:sync
 
 ## Current Regression Coverage
 
-The current Playwright configuration discovers six tests across setup, smoke, lifecycle, reset, and SOP suites. The main regression suites are:
+Playwright covers lifecycle, SOP, subscription and regression flows. Unit coverage includes record integrity, recipe choices, stage dates, scanner labels, application updates and sandbox screenshot handling. Run focused Node tests with:
 
-- `tests/e2e/grow-lifecycle.spec.ts`
-- `tests/e2e/sop-workflow.spec.ts`
+```bash
+node --test tests/unit/*.mjs
+```
 
-The subscription feature also has 34 passing unit tests across five files.
+Firebase Functions checks:
+
+```bash
+npm --prefix functions ci
+npm --prefix functions run check
+npm --prefix functions test
+```
 
 The current local release check is:
 
@@ -277,6 +297,8 @@ E2E in GitHub Actions is currently manual-dispatch only while the Playwright CI 
 ### Web
 
 The web app is deployed through Vercel from the GitHub `main` branch.
+
+Production deployments must use production Firebase configuration, not emulator or sandbox settings. Firebase Functions are deployed separately from Vercel; coordinate backend changes before publishing dependent frontend changes. Native installers require a separate signed release.
 
 Useful commands:
 

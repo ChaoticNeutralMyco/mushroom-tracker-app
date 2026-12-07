@@ -3,6 +3,7 @@
 // PNGs are now the default. Keeps a stable API for existing imports.
 
 import { normalizeType } from "./growFilters";
+import { getGrowDisplayType, canonicalGrowFormat } from "./growRecipeChoices.mjs";
 
 /** Public path map (files live under /public/images/grow-types/) */
 export const TYPE_ICON_PATH = {
@@ -10,6 +11,8 @@ export const TYPE_ICON_PATH = {
   LC: "/images/grow-types/liquid-jar.png",
   "Grain Jar": "/images/grow-types/grain-jar.png",
   Bulk: "/images/grow-types/monotub.png",
+  "Bulk Tub": "/images/grow-types/monotub.png",
+  "Bulk Bag": "/images/grow-types/spawn-bag.png",
   "Grain Bag": "/images/grow-types/grain-bag.png",
   "Spawn Bag": "/images/grow-types/spawn-bag.png",
   Other: "/images/grow-types/other-mushroom.png",
@@ -22,6 +25,8 @@ export const TYPE_ICON_PATH = {
  * - otherwise falls back to normalizeType(...) (Agar, LC, Grain Jar, Bulk, Other)
  */
 function deriveTypeKey(type) {
+  const format = canonicalGrowFormat(type);
+  if (Object.prototype.hasOwnProperty.call(TYPE_ICON_PATH, format)) return format;
   const raw = String(type || "").toLowerCase();
   if (raw.includes("bag")) {
     if (raw.includes("spawn")) return "Spawn Bag";
@@ -39,6 +44,8 @@ export function getGrowTypeIconPath(type) {
 
 /** Given a grow object, return the default cover icon for its type. */
 export function getDefaultCoverForGrow(grow) {
+  const format = getGrowDisplayType(grow);
+  if (Object.prototype.hasOwnProperty.call(TYPE_ICON_PATH, format)) return TYPE_ICON_PATH[format];
   return getGrowTypeIconPath(grow?.type || grow?.growType);
 }
 

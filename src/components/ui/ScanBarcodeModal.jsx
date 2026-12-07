@@ -1,226 +1,158 @@
 // src/components/ui/ScanBarcodeModal.jsx
 import React, { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
 import { BrowserMultiFormatReader } from "@zxing/browser";
 import { useNavigate } from "react-router";
+import Modal from "./Modal";
+import { parseScanLabel, scanDestination } from "../../lib/scanLabel.mjs";
 
-export default function ScanBarcodeModal({ open = true, onClose }) {
-  const videoRef = useRef(null);
-  const onCloseRef = useRef(onClose);
-  const [error, setError] = useState("");
-  const [scanning, setScanning] = useState(true);
-
+export default function ScanBarcodeModal({ open = true, onClose, grows = [] }) {
   const navigate = useNavigate();
+  const videoRef = useRef(null);
+  const stopRef = useRef(() => {});
+  const closeRef = useRef(onClose);
+  const growIds = useRef([]);
+  closeRef.current = onClose;
+  growIds.current = grows.map(g => g.id);
+  const handled = useRef(false);
+  const [attempt, setAttempt] = useState(0);
+  const [cameraId, setCameraId] = useState("");
+  const [cameras, setCameras] = useState([]);
+  const [status, setStatus] = useState("starting");
+  const [message, setMessage] = useState("");
+  const [manual, setManual] = useState("");
+  const [torch, setTorch] = useState(false);
+  const [hasTorch, setHasTorch] = useState(false);
+  const trackRef = useRef(null);
 
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
+  function accept(raw) {
+    if (handled.current) return true;
+    const label = parseScanLabel(raw, growIds.current);
+    const destination = scanDestination(label);
+    if (!destination) return false;
+    handled.current = true;
+    stopRef.current();
+    closeRef.current?.();
+    navigate(destination);
+    return true;
+  }
+  const acceptRef = useRef(accept);
+  acceptRef.current = accept;
 
   useEffect(() => {
     if (!open) return;
-
     let cancelled = false;
-    let handled = false;
+    let stream = null;
     let controls = null;
+    let lastUnsupported = "";
     const video = videoRef.current;
-    const codeReader = new BrowserMultiFormatReader();
-
-    const stopScanner = (activeControls = controls) => {
-      try {
-        activeControls?.stop?.();
-      } catch {}
-      try {
-        codeReader.reset?.();
-      } catch {}
-      try {
-        video?.srcObject?.getTracks?.().forEach((track) => track.stop());
-        if (video) {
-          video.pause();
-          video.srcObject = null;
-        }
-      } catch {}
-      controls = null;
-    };
-
-    const finishScan = (destination, activeControls) => {
-      if (cancelled || handled) return;
-      handled = true;
-      stopScanner(activeControls);
-      setScanning(false);
-      onCloseRef.current?.();
-      navigate(destination);
-    };
-
-    const handleEscape = (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
+    handled.current = false;
+    setStatus("starting");
+    setMessage("");
+    setTorch(false);
+    setHasTorch(false);
+    const stop = () => {
       cancelled = true;
-      stopScanner();
-      onCloseRef.current?.();
+      try { controls?.stop(); } catch {}
+      stream?.getTracks().forEach(track => track.stop());
+      if (video && video.srcObject === stream) {
+        video.pause();
+        video.srcObject = null;
+      }
+      if (trackRef.current === stream?.getVideoTracks()[0]) trackRef.current = null;
     };
-
-    async function startScan() {
-      setError("");
-      setScanning(true);
-
+    stopRef.current = stop;
+    async function start() {
       try {
-        if (!video) {
-          setError("Camera unavailable.");
-          return;
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera unavailable in this browser or connection.");
+        const constraints = cameraId
+          ? { deviceId: { exact: cameraId } }
+          : { facingMode: { ideal: "environment" } };
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false, video: { ...constraints, width: { ideal: 1280 }, height: { ideal: 720 } }
+        });
+        if (cancelled) { stop(); return; }
+        const track = stream.getVideoTracks()[0];
+        trackRef.current = track;
+        const capabilities = track?.getCapabilities?.() || {};
+        setHasTorch(capabilities.torch === true);
+        if (capabilities.focusMode?.includes("continuous")) {
+          try { await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
         }
-
-        const scannerControls = await codeReader.decodeFromConstraints(
-          { video: { facingMode: "environment" }, audio: false },
-          video,
-          (result, scanError, activeControls) => {
-            if (cancelled || handled || !result) return;
-            const rawText = String(result.getText() || "").trim();
-            if (!rawText) return;
-
-            // Legacy storage and library labels.
-            const pref = rawText.match(/^(storage|library)\s*:\s*(.+)$/i);
-            if (pref) {
-              const id = String(pref[2] || "").trim();
-              if (id) {
-                finishScan(`/?tab=strains&lib=${encodeURIComponent(id)}&_=${Date.now()}`, activeControls);
-              }
-              return;
-            }
-
-            // URL-based grow and stored-item labels.
-            try {
-              const url = new URL(rawText);
-              const qp = new URLSearchParams(url.search || "");
-              const libQ = qp.get("lib") || qp.get("library") || qp.get("storage");
-              if (libQ) {
-                finishScan(`/?tab=strains&lib=${encodeURIComponent(libQ)}&_=${Date.now()}`, activeControls);
-                return;
-              }
-
-              const pathParts = url.pathname.split("/").filter(Boolean);
-              if (pathParts[0] === "quick" || pathParts[0] === "grow") {
-                const growId = pathParts[1];
-                if (growId) {
-                  finishScan(`/quick/${growId}`, activeControls);
-                  return;
-                }
-              }
-
-              if (pathParts[0] === "library" || pathParts[0] === "storage") {
-                const libId = pathParts[1];
-                if (libId) {
-                  finishScan(`/?tab=strains&lib=${encodeURIComponent(libId)}&_=${Date.now()}`, activeControls);
-                  return;
-                }
-              }
-            } catch {
-              // Continue checking non-URL labels.
-            }
-
-            // Fallback for plain grow IDs.
-            if (/^[A-Za-z0-9_-]+$/.test(rawText)) {
-              finishScan(`/quick/${rawText}`, activeControls);
-            }
+        if (cancelled) { stop(); return; }
+        navigator.mediaDevices.enumerateDevices?.().then(devices => {
+          if (!cancelled) setCameras(devices.filter(d => d.kind === "videoinput"));
+        }).catch(() => {});
+        const reader = new BrowserMultiFormatReader();
+        controls = await reader.decodeFromStream(stream, video, (result, error, activeControls) => {
+          if (cancelled || handled.current || !result) return;
+          controls = activeControls || controls;
+          const raw = result.getText();
+          if (!acceptRef.current(raw) && raw !== lastUnsupported) {
+            lastUnsupported = raw;
+            setMessage("Code detected, but it is not a recognized Myco label. Try another label or enter its code below.");
           }
-        );
-
-        // Close any late-starting reader after the modal is dismissed.
-        if (cancelled || handled) {
-          try {
-            scannerControls?.stop?.();
-          } catch {}
-          return;
-        }
-        controls = scannerControls;
-      } catch (e) {
-        if (!cancelled && !handled) {
-          stopScanner();
-          setError(e?.message || "Unable to start the camera.");
-        }
-      } finally {
-        if (!cancelled && !handled) setScanning(false);
+        });
+        if (cancelled || handled.current) { stop(); return; }
+        setStatus("ready");
+      } catch (error) {
+        if (cancelled || handled.current) { stop(); return; }
+        stop();
+        setStatus("error");
+        setMessage(error?.name === "NotAllowedError"
+          ? "Camera permission denied. Allow camera access and retry, or enter the code manually."
+          : error?.name === "NotReadableError"
+          ? "Camera is busy or unavailable. Close other camera apps and retry."
+          : "Unable to start the camera. Retry, choose another camera, or enter a code manually.");
       }
     }
+    // Avoid starting a discarded StrictMode effect.
+    queueMicrotask(() => { if (!cancelled) start(); });
+    return stop;
+  }, [open, attempt, cameraId]);
 
-    document.addEventListener("keydown", handleEscape);
-    startScan();
-
-    return () => {
-      cancelled = true;
-      document.removeEventListener("keydown", handleEscape);
-      stopScanner();
-    };
-  }, [open, navigate]);
-
-  if (!open) return null;
+  const close = () => { stopRef.current(); closeRef.current?.(); };
+  async function toggleTorch() {
+    const track = trackRef.current;
+    if (!track || track.readyState !== "live") return;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: !torch }] });
+      if (trackRef.current === track) setTorch(!torch);
+    } catch { setMessage("Flashlight is unavailable on this camera."); }
+  }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Scan Label"
-    >
-      <div className="w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border border-zinc-700 bg-zinc-900 text-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-zinc-700 px-4 py-3">
-          <h2 className="text-lg font-semibold text-white">Scan Label</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close scanner"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-zinc-600 bg-zinc-800 text-white hover:bg-zinc-700 active:bg-zinc-600"
-          >
-            <X className="h-6 w-6" />
-          </button>
+    <Modal open={open} onClose={close} title="Scan Label" size="md" closeOnBackdrop={false}>
+      <div className="space-y-4">
+        <div className="relative aspect-[4/3] max-h-[45dvh] overflow-hidden rounded-lg bg-black">
+          <video key={`${cameraId}:${attempt}`} ref={videoRef} className="absolute inset-0 h-full w-full object-contain" autoPlay muted playsInline />
+          {status === "ready" && <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <div className="h-[65%] w-[72%] rounded-lg border-2 border-white shadow-lg" />
+          </div>}
+          {status === "starting" && <div role="status" className="absolute inset-0 grid place-items-center bg-black/60 text-white">Starting camera…</div>}
+          {status === "error" && <div className="absolute inset-0 grid place-items-center text-white">Camera unavailable</div>}
         </div>
-
-        <div className="space-y-3 p-4">
-          <div className="relative aspect-[4/3] max-h-[45dvh] overflow-hidden rounded-xl bg-black">
-            <video
-              ref={videoRef}
-              className="absolute inset-0 h-full w-full object-contain"
-              autoPlay
-              muted
-              playsInline
-            />
-
-            {!error && !scanning && (
-              <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <div className="relative aspect-square w-[58%] max-h-[78%]">
-                  <div className="absolute left-0 top-0 h-7 w-7 rounded-tl-lg border-l-[3px] border-t-[3px] border-white" />
-                  <div className="absolute right-0 top-0 h-7 w-7 rounded-tr-lg border-r-[3px] border-t-[3px] border-white" />
-                  <div className="absolute bottom-0 left-0 h-7 w-7 rounded-bl-lg border-b-[3px] border-l-[3px] border-white" />
-                  <div className="absolute bottom-0 right-0 h-7 w-7 rounded-br-lg border-b-[3px] border-r-[3px] border-white" />
-                </div>
-              </div>
-            )}
-
-            {scanning && !error && (
-              <div role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/60">
-                <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/20 border-t-white" />
-                <span className="text-sm text-white">Starting camera...</span>
-              </div>
-            )}
+        <p className="text-sm text-zinc-600 dark:text-zinc-300">Hold the entire label in view, keep it steady and avoid glare. Grow, culture storage and finished inventory labels are supported.</p>
+        {message && <p role="status" className="rounded-lg border border-amber-500/50 p-3 text-sm text-amber-800 dark:text-amber-200">{message}</p>}
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn" disabled={status === "starting"} onClick={() => setAttempt(n => n + 1)}>Retry camera</button>
+          {hasTorch && <button type="button" className="btn" aria-pressed={torch} onClick={toggleTorch}>Flashlight {torch ? "on" : "off"}</button>}
+        </div>
+        {cameras.length > 1 && <label className="block space-y-1 text-sm">
+          <span>Camera</span>
+          <select className="w-full rounded-lg border p-2 bg-white dark:bg-zinc-900" disabled={status === "starting"} value={cameraId} onChange={e => setCameraId(e.target.value)}>
+            <option value="">Automatic (rear preferred)</option>
+            {cameras.map((camera, i) => <option key={camera.deviceId} value={camera.deviceId}>{camera.label || `Camera ${i + 1}`}</option>)}
+          </select>
+        </label>}
+        <form className="space-y-2" onSubmit={e => { e.preventDefault(); if (!acceptRef.current(manual)) setMessage("Unknown label. Enter a known grow ID, Myco label URL, or storage:ID / finished:ID."); }}>
+          <label className="block text-sm font-medium" htmlFor="manual-label-code">Enter label code manually</label>
+          <div className="flex flex-wrap gap-2">
+            <input id="manual-label-code" maxLength={4096} value={manual} onChange={e => setManual(e.target.value)} placeholder="Label URL or grow ID" className="min-w-0 flex-1 rounded-lg border px-3 py-2 bg-white dark:bg-zinc-900" />
+            <button disabled={!manual.trim()} className="btn btn-accent" type="submit">Open record</button>
           </div>
-
-          {error ? (
-            <div role="alert" className="rounded-xl border border-rose-500/40 bg-rose-950 px-3 py-3 text-sm text-rose-200">
-              {error}
-            </div>
-          ) : (
-            <p className="text-center text-sm text-zinc-300">Align the label within the frame.</p>
-          )}
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-3 text-sm font-semibold text-zinc-900 hover:bg-zinc-200 active:bg-zinc-300"
-          >
-            <X className="h-5 w-5" />
-            Close Scanner
-          </button>
-        </div>
+        </form>
+        <button type="button" className="btn w-full" onClick={close}>Close Scanner</button>
       </div>
-    </div>
+    </Modal>
   );
 }

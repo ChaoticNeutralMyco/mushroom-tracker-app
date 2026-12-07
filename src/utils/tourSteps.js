@@ -18,7 +18,7 @@ const steps = {
     },
     {
       title: "Create a cultivation record",
-      body: "Start an Agar, LC, Grain Jar, Bulk, or Other record with the current grow form.",
+      body: "Start an Agar, LC, Grain Jar, Grain Bag, Bulk, Bulk Tub, Bulk Bag, or Other record with the current grow form.",
       selector: '[data-tour="new-grow"]',
     },
     {

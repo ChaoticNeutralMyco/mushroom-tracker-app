@@ -28,6 +28,7 @@ import {
 import { onAuthStateChanged } from "firebase/auth";
 import {
   canonicalUnit,
+  roundRecipeQuantity,
   convert,
   formatAmount,
   MASS_UNITS,
@@ -37,11 +38,85 @@ import {
 } from "../../lib/units";
 import { useConfirm } from "../ui/ConfirmDialog";
 import SopWorkflowToolkit from "./SopWorkflowToolkit";
+import { GROW_CATEGORIES, STANDARD_GROW_FORMATS, classifyGrowRecipe, uniqueGrowFormats, fixedCategoryForFormat, resolveGrowFormat } from "../../lib/growRecipeChoices.mjs";
+
+import { validateRecipe, previewRecipe } from "../../lib/recipeValidation.js";
+
+function RecipeValidationPanel({ result }) {
+  const [target, setTarget] = useState("1");
+  const preview = previewRecipe(result, target);
+  return <section className="rounded-xl border border-zinc-300 dark:border-zinc-700 p-3 space-y-2 text-sm">
+    <h4 className="font-semibold">Recipe verification</h4>
+    {result.errors.map((message,i)=><p key={"e"+i} className="text-red-600 dark:text-red-300">{message}</p>)}
+    {result.warnings.map((message,i)=><p key={"w"+i} className="text-amber-700 dark:text-amber-300">{message}</p>)}
+    {!result.errors.length && !result.warnings.length && <p className="text-emerald-600 dark:text-emerald-300">All checks passed.</p>}
+    <label className="block">Preview target ({result.label || "units"}) <input type="number" min={result.countOutput ? 1 : 0.0001} step={result.countOutput ? 1 : "any"} value={target} onChange={e=>setTarget(e.target.value)} className="ml-2 border rounded p-1 w-28 bg-transparent"/></label>
+    {preview.length ? <ul>{preview.map((row,i)=><li key={i}>{row.name}: {formatAmount(row.need)} {row.unit}</li>)}</ul> : <p className="opacity-70">Enter a valid yield and target to preview.</p>}
+  </section>;
+}
 
 const byName = (a, b) =>
   String(a?.name || "").localeCompare(String(b?.name || ""), undefined, {
     sensitivity: "base",
   });
+
+function GrowCategoryField({ value, onChange, format, onFormatChange, options, id }) {
+  const [customMode, setCustomMode] = useState(false);
+  const displayFormat = resolveGrowFormat(format, value);
+  const fixed = fixedCategoryForFormat(displayFormat);
+  const types = uniqueGrowFormats([...options, displayFormat]).filter(type => type !== "Bag" || type === displayFormat);
+  const selected = value === "none" ? "__non_grow" : customMode ? "__custom" : displayFormat;
+  function selectType(type) {
+    setCustomMode(type === "__custom");
+    if (type === "__non_grow") {
+      onFormatChange("");
+      onChange("none");
+      return;
+    }
+    if (type === "__custom") {
+      onFormatChange("");
+      onChange("");
+      return;
+    }
+    onFormatChange(type);
+    onChange(fixedCategoryForFormat(type) || "");
+  }
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div>
+        <label htmlFor={id} className="label block text-sm font-medium mb-1">Grow type</label>
+        <select id={id} className="input w-full p-2 border rounded dark:bg-zinc-800" value={selected} onChange={e => selectType(e.target.value)}>
+          <option value="">Automatic (from recipe details)</option>
+          {types.map(type => <option key={type} value={type}>{type}</option>)}
+          <option value="__custom">Add custom grow type…</option>
+          <option value="__non_grow">Not a grow recipe</option>
+        </select>
+        {customMode && value !== "none" && (
+          <input aria-label="Custom grow type" className="input w-full p-2 border rounded mt-2 dark:bg-zinc-800" value={format} onChange={e => onFormatChange(e.target.value)} placeholder="Custom type name" maxLength={60} />
+        )}
+        <span className="block text-xs opacity-70 mt-1">Grain Jar and Grain Bag are spawn. Bulk, Bulk Tub and Bulk Bag are fruiting grows.</span>
+      </div>
+      {value !== "none" && (fixed ? (
+        <div className="text-sm pt-1">
+          <span className="block font-medium mb-1">Lifecycle</span>
+          <span>{fixed === "Grain Jar" ? "Grain spawn (jar or bag)" : fixed === "Bulk" ? "Bulk / fruiting" : fixed}</span>
+          <span className="block text-xs opacity-70 mt-1">Set automatically by the grow type.</span>
+        </div>
+      ) : (
+        <label className="block min-w-0">
+          <span className="block text-sm font-medium mb-1">Lifecycle category</span>
+          <select className="input w-full p-2 border rounded dark:bg-zinc-800" value={value} onChange={e => onChange(e.target.value)}>
+            <option value="">Automatic (from recipe details)</option>
+            {GROW_CATEGORIES.map(category => (
+              <option key={category} value={category}>{category === "Grain Jar" ? "Grain spawn (jar or bag)" : category === "Bulk" ? "Bulk / fruiting" : category}</option>
+            ))}
+          </select>
+          <span className="block text-xs opacity-70 mt-1">Only needed if automatic detection cannot classify this type.</span>
+        </label>
+      ))}
+    </div>
+  );
+}
 
 const ALL_UNITS = [...new Set([...MASS_UNITS, ...VOLUME_UNITS, ...COUNT_UNITS])];
 
@@ -100,12 +175,15 @@ export default function RecipeManager({
 }) {
   const [supplies, setSupplies] = useState([]);
   const [recipes, setRecipes] = useState([]);
+  const growFormatOptions = useMemo(() => uniqueGrowFormats([...STANDARD_GROW_FORMATS, "Slant", ...recipes.map(recipe => resolveGrowFormat(recipe.growFormat, classifyGrowRecipe(recipe).category))]).filter(type => type !== "Bag"), [recipes]);
   const [selected, setSelected] = useState([]);
   const [batchEdit, setBatchEdit] = useState({ appendName: "", addTags: "" });
 
   const [showCreate, setShowCreate] = useState(false);
   const [newRecipeName, setNewRecipeName] = useState("");
   const [newRecipeTags, setNewRecipeTags] = useState("");
+  const [newGrowCategory, setNewGrowCategory] = useState("");
+  const [newGrowFormat, setNewGrowFormat] = useState("");
   const [newRecipeItems, setNewRecipeItems] = useState([]);
   const [newRecipeInstructions, setNewRecipeInstructions] = useState("");
   const [newRecipeYield, setNewRecipeYield] = useState(0);
@@ -125,6 +203,8 @@ export default function RecipeManager({
     instructions: "",
     yield: 1,
     servingLabel: "",
+    growCategory: "",
+    growFormat: "",
   });
   const [editYieldDraft, setEditYieldDraft] = useState("0");
   const [editYieldFocused, setEditYieldFocused] = useState(false);
@@ -139,6 +219,12 @@ export default function RecipeManager({
   });
 
   const confirm = useConfirm();
+  const [showValidationReport, setShowValidationReport] = useState(false);
+  const createValidation = validateRecipe({name:newRecipeName,items:newRecipeItems,yield:newRecipeYieldFocused ? newRecipeYieldDraft : newRecipeYield,servingLabel:newRecipeServingLabel,instructions:newRecipeInstructions},supplies);
+  const editValidation = validateRecipe({...editData,yield:editYieldFocused ? editYieldDraft : editData.yield},supplies);
+  const report = showValidationReport ? recipes.map(recipe=>({recipe,result:validateRecipe(recipe,supplies)})) : [];
+  const approveValidation = async result => !result.errors.length && (!result.warnings.length || await confirm("Recipe warnings:\n"+result.warnings.join("\n")+"\nSave anyway?"));
+
 
   useEffect(() => {
     if (!editYieldFocused) {
@@ -225,8 +311,7 @@ export default function RecipeManager({
         if (!s) return null;
 
         const stockUnit = canonicalUnit(s.unit || "");
-        let need = Number(it.amount || 0) * factor;
-        if (stockUnit === "count") need = Math.ceil(need);
+        const need = roundRecipeQuantity(Number(it.amount || 0) * factor, stockUnit);
 
         const onHandRaw = Number(s.quantity ?? s.qty ?? s.q ?? 0);
 
@@ -264,6 +349,8 @@ export default function RecipeManager({
   const resetCreateForm = () => {
     setNewRecipeName("");
     setNewRecipeTags("");
+    setNewGrowCategory("");
+    setNewGrowFormat("");
     setNewRecipeItems([]);
     setNewRecipeInstructions("");
     setNewRecipeYield(0);
@@ -283,6 +370,9 @@ export default function RecipeManager({
 
     setNewRecipeName(template.recipeName || template.title || "");
     setNewRecipeTags(normalizeRecipeTags(template.tags).join(", "));
+    const classification = classifyGrowRecipe({ ...template, name: template.recipeName || template.title });
+    setNewGrowCategory(classification.eligible ? classification.category || "" : "none");
+    setNewGrowFormat("");
     setNewRecipeItems([]);
     setNewRecipeInstructions(template.instructions || "");
     setNewRecipeYield(nextYield);
@@ -303,7 +393,7 @@ export default function RecipeManager({
 
   const addItemToRecipe = () => {
     const amountEntered = parseFloat(selectedAmount);
-    if (!selectedSupplyId || !Number.isFinite(amountEntered)) return;
+    if (!selectedSupplyId || !Number.isFinite(amountEntered) || amountEntered <= 0) return;
 
     const s = supplyById(selectedSupplyId);
     if (!s) return;
@@ -311,6 +401,7 @@ export default function RecipeManager({
     const unitEntered = canonicalUnit(selectedUnit || s.unit || "");
     const stockUnit = canonicalUnit(s.unit || "");
 
+    if (!areCompatible(unitEntered, stockUnit)) return;
     const normalized = areCompatible(unitEntered, stockUnit)
       ? convert(amountEntered, unitEntered, stockUnit)
       : amountEntered;
@@ -330,7 +421,7 @@ export default function RecipeManager({
 
   const createRecipe = async () => {
     const user = auth.currentUser;
-    if (!user || !newRecipeName || newRecipeItems.length === 0) return;
+    if (!user || !(await approveValidation(createValidation))) return;
 
     const tags = newRecipeTags
       .split(",")
@@ -342,8 +433,10 @@ export default function RecipeManager({
       tags,
       items: newRecipeItems,
       instructions: newRecipeInstructions || "",
-      yield: Number(newRecipeYield) > 0 ? Number(newRecipeYield) : 1,
+      yield: createValidation.yieldQty,
       servingLabel: (newRecipeServingLabel || "").trim(),
+      growCategory: newGrowCategory === "none" ? "none" : fixedCategoryForFormat(newGrowFormat) || newGrowCategory,
+      growFormat: resolveGrowFormat(newGrowFormat, newGrowCategory),
       createdAt: new Date().toISOString(),
       ...(newRecipeTemplateMeta?.id
         ? {
@@ -395,6 +488,8 @@ export default function RecipeManager({
       instructions: recipe.instructions || "",
       yield: recipe.yield || 1,
       servingLabel: recipe.servingLabel || "",
+      growCategory: recipe.growCategory || "",
+      growFormat: resolveGrowFormat(recipe.growFormat, classifyGrowRecipe(recipe).category),
     });
   };
 
@@ -425,12 +520,12 @@ export default function RecipeManager({
       items = [...editData.items, nextItem];
     }
 
-    setEditData({ ...editData, items });
+    setEditData({ ...editData, items: Number(amountDisplay) === 0 ? items.filter(i=>i.supplyId !== supplyId) : items });
   };
 
   const saveEdit = async () => {
     const user = auth.currentUser;
-    if (!user || !editingId) return;
+    if (!user || !editingId || !(await approveValidation(editValidation))) return;
 
     const tags = editData.tags
       .split(",")
@@ -440,10 +535,12 @@ export default function RecipeManager({
     await updateDoc(doc(db, "users", user.uid, "recipes", editingId), {
       name: editData.name.trim(),
       tags,
-      items: editData.items,
+      items: editData.items.filter(i=>Number(i.amount)>0),
       instructions: editData.instructions || "",
-      yield: Number(editData.yield) > 0 ? Number(editData.yield) : 1,
+      yield: editValidation.yieldQty,
       servingLabel: (editData.servingLabel || "").trim(),
+      growCategory: editData.growCategory === "none" ? "none" : fixedCategoryForFormat(editData.growFormat) || editData.growCategory || "",
+      growFormat: resolveGrowFormat(editData.growFormat, editData.growCategory),
       updatedAt: new Date().toISOString(),
     });
 
@@ -605,6 +702,8 @@ export default function RecipeManager({
           </button>
         </div>
 
+        <button type="button" className="btn" onClick={()=>setShowValidationReport(v=>!v)}>{showValidationReport ? "Close validation report" : "Validate All Recipes"}</button>
+        {showValidationReport && <section className="rounded-xl border p-3 space-y-2"><h3 className="font-semibold">Recipe validation report — read only</h3><p>{report.filter(r=>r.result.errors.length || r.result.warnings.length).length} of {report.length} recipes need review.</p>{report.map(({recipe,result})=><details key={recipe.id}><summary>{recipe.name} — {result.errors.length} errors, {result.warnings.length} warnings</summary>{[...result.errors,...result.warnings].map((m,i)=><p key={i} className="text-sm ml-3">{m}</p>)}</details>)}</section>}
         <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-4 gap-3">
           <RecipeSummaryCard
             icon={Package}
@@ -634,6 +733,8 @@ export default function RecipeManager({
       </div>
 
       <SopWorkflowToolkit
+        recipes={recipes}
+        supplies={supplies}
         onUseTemplate={useWorkflowTemplateInNewRecipe}
         onStartGrowFromTemplate={onStartGrowFromTemplate}
         canUseSopWorkflows={canUseSopWorkflows}
@@ -686,7 +787,7 @@ export default function RecipeManager({
             </button>
             <button
               onClick={handleBatchDelete}
-              className="chip !px-3 !py-1 bg-red-600 text-white hover:bg-red-700"
+              className="btn btn-danger !px-3"
             >
               <Trash2 size={16} /> Delete
             </button>
@@ -895,6 +996,9 @@ export default function RecipeManager({
                             className="p-1 border rounded w-full dark:bg-gray-700"
                             placeholder="Tags"
                           />
+                          <div className="sm:col-span-2">
+                            <GrowCategoryField id="edit-grow-format-options" options={growFormatOptions} value={editData.growCategory} onChange={growCategory => setEditData(prev => ({ ...prev, growCategory }))} format={editData.growFormat} onFormatChange={growFormat => setEditData(prev => ({ ...prev, growFormat }))} />
+                          </div>
                           <input
                             type="text"
                             value={editData.servingLabel}
@@ -1028,9 +1132,11 @@ export default function RecipeManager({
                           />
                         </div>
 
+                        <RecipeValidationPanel result={editValidation}/>
                         <div className="flex gap-2 mt-1">
                           <button
                             onClick={saveEdit}
+                            disabled={editValidation.errors.length > 0}
                             className="chip chip--active !px-3 !py-1"
                           >
                             <CheckCircle size={16} /> Save
@@ -1076,7 +1182,7 @@ export default function RecipeManager({
             className="absolute inset-0 bg-black/40"
             onClick={() => setShowCreate(false)}
           />
-          <div className="relative bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-xl w-full max-w-5xl p-4 md:p-6">
+          <div className="relative bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-xl w-full max-w-5xl max-h-[90vh] overflow-y-auto p-4 md:p-6">
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-lg font-semibold">New Recipe</h3>
               <button
@@ -1108,6 +1214,9 @@ export default function RecipeManager({
                 placeholder="Tags (comma-separated)"
                 className="p-2 border rounded dark:bg-zinc-800"
               />
+              <div className="md:col-span-2">
+                <GrowCategoryField id="new-grow-format-options" options={growFormatOptions} value={newGrowCategory} onChange={setNewGrowCategory} format={newGrowFormat} onFormatChange={setNewGrowFormat} />
+              </div>
               <input
                 type="text"
                 value={newRecipeServingLabel}
@@ -1227,14 +1336,15 @@ export default function RecipeManager({
 
             {!!newRecipeItems.length && (
               <div className="flex flex-wrap gap-2 text-sm mb-3">
-                {newRecipeItems.map((it) => {
+                {newRecipeItems.map((it, index) => {
                   const s = supplyById(it.supplyId);
                   return (
                     <span
-                      key={`${it.supplyId}-${it.unit}-${it.amountDisplay}`}
+                      key={index}
                       className="px-2 py-1 rounded bg-zinc-200 dark:bg-zinc-700"
                     >
                       {s?.name || "Unknown"} — {formatAmount(it.amountDisplay)} {it.unit}
+                      <button type="button" className="ml-2" aria-label="Remove ingredient" onClick={()=>setNewRecipeItems(prev=>prev.filter((_,i)=>i!==index))}>×</button>
                     </span>
                   );
                 })}
@@ -1251,6 +1361,7 @@ export default function RecipeManager({
               />
             </div>
 
+            <RecipeValidationPanel result={createValidation}/>
             <div className="flex justify-end gap-2">
               <button
                 onClick={() => setShowCreate(false)}
@@ -1260,6 +1371,7 @@ export default function RecipeManager({
               </button>
               <button
                 onClick={createRecipe}
+                disabled={createValidation.errors.length > 0}
                 className="btn btn-accent"
               >
                 Save Recipe

@@ -1,5 +1,6 @@
 // src/pages/StrainManager.jsx
 // Strain Manager + Library/Storage: auto-archive zero-qty items and hide archived ones from the list.
+import { getGrowDisplayType } from "../lib/growRecipeChoices.mjs";
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import Modal from "../components/ui/Modal";
 import {
@@ -1852,7 +1853,7 @@ export default function StrainManager(props) {
               <div className="flex items-center justify-between gap-2">
                 <div className="font-semibold text-sm truncate">{label}</div>
                 <span className="text-[11px] rounded-full px-2 py-0.5 bg-zinc-200/80 dark:bg-zinc-800/80">
-                  {g?.type || g?.growType || "—"}
+                  {getGrowDisplayType(g)}
                 </span>
               </div>
               <div className="mt-0.5 text-[11px] text-zinc-500">
@@ -2193,7 +2194,7 @@ export default function StrainManager(props) {
           <div className="flex items-center justify-between gap-2">
             <div className="font-semibold text-sm truncate">{label}</div>
             <span className="text-[11px] rounded-full px-2 py-0.5 bg-zinc-100 dark:bg-zinc-800">
-              {g?.type || g?.growType || "—"}
+              {getGrowDisplayType(g)}
             </span>
           </div>
           <div className="mt-0.5 text-[11px] text-zinc-500">
@@ -2357,7 +2358,7 @@ export default function StrainManager(props) {
           {selectedLib.length > 0 && (
             <button
               onClick={batchDeleteLibrary}
-              className="px-3 py-1 rounded-full bg-red-600 text-white text-sm"
+              className="btn btn-danger text-sm"
             >
               Delete library items
             </button>
@@ -2365,7 +2366,7 @@ export default function StrainManager(props) {
           {selectedStrains.length > 0 && (
             <button
               onClick={batchDeleteStrains}
-              className="px-3 py-1 rounded-full bg-red-600 text-white"
+              className="btn btn-danger"
             >
               Delete strains
             </button>
@@ -2606,7 +2607,7 @@ export default function StrainManager(props) {
           <button
             type="submit"
             data-testid="strain-library-submit"
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full accent-bg text-white shadow-xs md:col-span-2"
+            className="btn btn-accent shadow-xs md:col-span-2"
             title="Add to Library"
           >
             <PlusCircle className="h-4 w-4" />
@@ -2639,7 +2640,7 @@ export default function StrainManager(props) {
               </button>
               <button
                 onClick={batchDeleteLibrary}
-                className="px-3 py-1 rounded-full bg-red-600 text-white"
+                className="btn btn-danger"
               >
                 Delete selected
               </button>
@@ -2718,7 +2719,7 @@ export default function StrainManager(props) {
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        className="inline-flex items-center gap-2 px-3 py-1.5 min-w-[110px] rounded-full accent-bg text-white shadow-xs"
+                        className="btn btn-accent min-w-[110px] shadow-xs"
                         title="Start a new grow using this library item"
                         onClick={() => startGrowFromLibrary(it)}
                       >
@@ -2840,7 +2841,7 @@ export default function StrainManager(props) {
             </button>
             <button
               onClick={batchDeleteStrains}
-              className="px-3 py-1 rounded-full bg-red-600 text-white"
+              className="btn btn-danger"
             >
               Delete strains
             </button>
@@ -2925,7 +2926,7 @@ export default function StrainManager(props) {
                 }
                 openEmptyBuilder();
               }}
-              className="px-4 py-2 rounded-full accent-bg text-white hover:opacity-90"
+              className="btn btn-accent"
             >
               {builderOpen && !editingId ? "Collapse Builder" : "New Strain Card"}
             </button>
@@ -3510,7 +3511,7 @@ export default function StrainManager(props) {
                           const fruiting = g?.stageDates?.Fruiting;
                           const harvested = g?.stageDates?.Harvested;
 
-                          const type = g.type || g.growType || "—";
+                          const type = getGrowDisplayType(g);
                           const stage = g.stage || "—";
                           const status = g.status || "—";
 

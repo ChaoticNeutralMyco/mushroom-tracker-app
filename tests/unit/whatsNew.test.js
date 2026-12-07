@@ -45,7 +45,7 @@ const noticeSource = readFileSync(
 
 describe("what's new version behavior", () => {
   it("uses the package version and has current release notes", () => {
-    expect(APP_VERSION).toBe("1.1.4");
+    expect(APP_VERSION).toBe(JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version);
     expect(WHATS_NEW_EVENT).toBe("cn:whats-new:open");
 
     const release = getWhatsNewRelease(APP_VERSION);

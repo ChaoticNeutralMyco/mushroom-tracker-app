@@ -3,36 +3,33 @@
 
 All notable public-facing changes for Chaotic Neutral Myco Tracker are tracked here.
 
-## Unreleased
+## Unreleased — post-v1.1.6
 
 ### Added
 
-- SOP-started grow creation now carries workflow metadata, optional generated tasks, and a per-grow SOP checklist.
-- Added SOP workflow analytics and current lifecycle regression coverage.
-- Added editable global environment targets by cultivation stage with Fahrenheit/Celsius display conversion.
-- Added target comparison badges for environment logs.
+- Recipe validation, scaled preview and read-only validation report.
+- Grow-format and recipe-choice separation, stage date validation and record-integrity helpers.
+- Development-only sandbox issue reporting with screenshots.
 
 ### Changed
 
-- Reconnected the SOP / Workflow Toolkit to Recipes and Grow creation.
-- Normalized legacy recipe tag values so older string-based records no longer crash the Recipes screen.
-- Corrected the Strain Library species field so normalization and menu closing share one blur handler.
-- Hardened `.gitignore` and `.vercelignore` for local auth state, backups, patch folders, native artifacts, and generated output.
-- Aligned `.env.example` with the Firebase emulator variable names used by the app.
-- Updated PWA metadata for root deployment on Vercel.
-- Added `npm run release:check` for the current build/test preflight.
+- Saved-recipe-based workflow calculators and whole-count quantity handling.
+- Inventory consumption previews, grow costs, harvest traceability and finished-inventory package cost accounting.
+- Grow forms, lists, timelines, scanner, labels, tasks, analytics and modal presentation.
 
-### Removed
+### Release verification
 
-- Removed the diagnostic-only `/camera-probe` route and `src/CameraProbe.tsx`.
-- Removed obsolete public diagnostic pages and local generated/backup artifacts during the cleanup audit.
+- Web build, focused Node unit tests and Firebase Functions unit tests are part of the release review.
+- Vercel web deployment, Firebase Functions deployment and native releases are separate operations.
 
-### Testing
+## v1.1.6
 
-- `npm run build`
-- `npm run test:e2e:list`
-- `npm run test:subscription`
-- Local verification currently discovers 6 Playwright tests and passes 34 subscription unit tests.
+- Added official download center, automatic native updates, Android verified APK downloads and installation controls, and Windows signed startup updates.
+- Added persistent update preferences and improved update settings.
+
+## v1.1.5
+
+- Unified application updates and improved native reliability, scanner, grow, inventory and label layouts.
 
 ## v1.1.4 - 2026-05-23
 

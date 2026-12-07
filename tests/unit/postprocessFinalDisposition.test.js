@@ -920,7 +920,7 @@ describe("packaged sales lifecycle E2E contract", () => {
       'releaseStatus: "released"'
     );
     expect(growLifecycleSource).toContain(
-      "postprocess.recordFinishedInventoryMovement({"
+      "finishedInventory.recordFinishedInventoryMovementTrusted({"
     );
     expect(growLifecycleSource).not.toContain(
       "recordFinishedSaleViaFirestore"

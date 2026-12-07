@@ -57,6 +57,9 @@
   --accent-800: var(--_accent-800);
   --accent-900: var(--_accent-900);
   --accent-rgb: var(--_accent-rgb);
+  --cnm-action-bg: var(--_accent-700);
+  --cnm-action-hover: var(--_accent-800);
+  --cnm-action-on: #fff;
 }
 
 /* Emerald */ .theme-emerald { --_accent-50:#ecfdf5; --_accent-100:#d1fae5; --_accent-200:#a7f3d0; --_accent-300:#6ee7b7; --_accent-400:#34d399; --_accent-500:#10b981; --_accent-600:#059669; --_accent-700:#047857; --_accent-800:#065f46; --_accent-900:#064e3b; --_accent-rgb:5,150,105; --_accent-on:#ffffff; }
@@ -67,6 +70,11 @@
 /* Teal    */ .theme-teal    { --_accent-50:#f0fdfa; --_accent-100:#ccfbf1; --_accent-200:#99f6e4; --_accent-300:#5eead4; --_accent-400:#2dd4bf; --_accent-500:#14b8a6; --_accent-600:#0d9488; --_accent-700:#0f766e; --_accent-800:#115e59; --_accent-900:#134e4a; --_accent-rgb:13,148,136; --_accent-on:#ffffff; }
 /* Indigo  */ .theme-indigo  { --_accent-50:#eef2ff; --_accent-100:#e0e7ff; --_accent-200:#c7d2fe; --_accent-300:#a5b4fc; --_accent-400:#818cf8; --_accent-500:#6366f1; --_accent-600:#4f46e5; --_accent-700:#4338ca; --_accent-800:#3730a3; --_accent-900:#312e81; --_accent-rgb:79,70,229; --_accent-on:#ffffff; }
 /* Sky     */ .theme-sky     { --_accent-50:#f0f9ff; --_accent-100:#e0f2fe; --_accent-200:#bae6fd; --_accent-300:#7dd3fc; --_accent-400:#38bdf8; --_accent-500:#0ea5e9; --_accent-600:#0284c7; --_accent-700:#0369a1; --_accent-800:#075985; --_accent-900:#0c4a6e; --_accent-rgb:2,132,199; --_accent-on:#ffffff; }
+
+:is(.theme-emerald, .theme-violet, .theme-amber, .theme-rose, .theme-slate, .theme-teal, .theme-indigo, .theme-sky) {
+  --cnm-action-bg: var(--_accent-700);
+  --cnm-action-hover: var(--_accent-800);
+}
 
 /* ------------------------------------------------------------
    Accent-aware UI bits
@@ -92,20 +100,20 @@
   .chip[data-active="true"],
   .chip[aria-pressed="true"],
   [role="tab"].chip[aria-selected="true"] {
-    background-color: var(--_accent-600) !important;
-    border-color: var(--_accent-600) !important;
-    color: var(--_accent-on) !important;
+    background-color: var(--cnm-action-bg) !important;
+    border-color: var(--cnm-action-bg) !important;
+    color: var(--cnm-action-on) !important;
   }
 
   /* GENERIC selected-state hooks (for components we don't control) */
   button[aria-pressed="true"],
   [role="tab"][aria-selected="true"],
-  .active, .is-active, .selected, .pill.active, .pill.is-active,
-  label:has(input[type="checkbox"]:checked),
-  label:has(input[type="radio"]:checked) {
-    background-color: var(--_accent-600) !important;
-    border-color: var(--_accent-600) !important;
-    color: var(--_accent-on) !important;
+  span.active, .pill.active, .pill.is-active,
+  label.chip:has(input[type="checkbox"]:checked),
+  label.chip:has(input[type="radio"]:checked) {
+    background-color: var(--cnm-action-bg) !important;
+    border-color: var(--cnm-action-bg) !important;
+    color: var(--cnm-action-on) !important;
   }
 
   .chip--active:hover,
@@ -115,50 +123,57 @@
   [role="tab"].chip[aria-selected="true"]:hover,
   button[aria-pressed="true"]:hover,
   [role="tab"][aria-selected="true"]:hover,
-  .active:hover, .is-active:hover, .selected:hover, .pill.active:hover, .pill.is-active:hover,
-  label:has(input[type="checkbox"]:checked):hover,
-  label:has(input[type="radio"]:checked):hover {
-    background-color: var(--_accent-700, var(--_accent-600)) !important;
-    border-color: var(--_accent-700, var(--_accent-600)) !important;
-    color: var(--_accent-on) !important;
+  span.active:hover, .pill.active:hover, .pill.is-active:hover,
+  label.chip:has(input[type="checkbox"]:checked):hover,
+  label.chip:has(input[type="radio"]:checked):hover {
+    background-color: var(--cnm-action-hover) !important;
+    border-color: var(--cnm-action-hover) !important;
+    color: var(--cnm-action-on) !important;
   }
 
-  .btn {
+  /* Every shared action variant has identical geometry, even when used alone. */
+  .btn, .btn-accent, .btn-outline, .btn-danger {
     @apply inline-flex items-center justify-center gap-2 rounded-lg text-sm font-medium px-3.5 py-2.5 border transition-colors;
+    min-height: 40px;
+    text-align: center;
+  }
+  .btn {
     background-color: rgba(0,0,0,0.03);
-    border-color: rgba(0,0,0,0.1);
+    border-color: rgba(0,0,0,0.16);
     color: inherit;
   }
-  .dark .btn { background-color: rgba(255,255,255,0.06); border-color: rgba(255,255,255,0.16); color: #e5e7eb; }
+  .dark .btn { background-color: rgba(255,255,255,0.06); border-color: rgba(255,255,255,0.20); color: #e5e7eb; }
   .btn:hover { background-color: rgba(0,0,0,0.06); }
-  .dark .btn:hover { background-color: rgba(255,255,255,0.08); }
+  .dark .btn:hover { background-color: rgba(255,255,255,0.10); }
 
-  .btn-accent {
-    background-color: var(--_accent-600);
-    border-color: var(--_accent-600);
-    color: var(--_accent-on);
+  .btn-accent, .dark .btn-accent {
+    background-color: var(--cnm-action-bg);
+    border-color: var(--cnm-action-bg);
+    color: var(--cnm-action-on);
   }
-  .btn-accent:hover {
-    background-color: var(--_accent-700, var(--_accent-600));
-    border-color: var(--_accent-700, var(--_accent-600));
+  .btn-accent:hover, .dark .btn-accent:hover {
+    background-color: var(--cnm-action-hover);
+    border-color: var(--cnm-action-hover);
   }
-
-  .btn-outline {
+  .btn-outline, .dark .btn-outline {
     background-color: transparent;
     border-color: var(--_accent-600);
-    color: var(--_accent-700, var(--_accent-600));
+    color: var(--_accent-800);
   }
+  .dark .btn-outline { border-color: var(--_accent-400); color: var(--_accent-200); }
   .btn-outline:hover { background-color: rgba(0,0,0,0.04); }
   .dark .btn-outline:hover { background-color: rgba(255,255,255,0.08); }
+  .btn-danger, .dark .btn-danger { background-color: #b91c1c; border-color: #b91c1c; color: #fff; }
+  .btn-danger:hover, .dark .btn-danger:hover { background-color: #991b1b; border-color: #991b1b; }
 
-  .accent-bg { background-color: var(--_accent-600); color: var(--_accent-on); }
-  .accent-bg:hover { background-color: var(--_accent-700, var(--_accent-600)); }
+  .accent-bg { background-color: var(--cnm-action-bg); color: var(--cnm-action-on); }
+  .accent-bg:hover { background-color: var(--cnm-action-hover); }
   .accent-text { color: var(--_accent-600); }
 
-  .btn:disabled, .chip:disabled { opacity: 0.55; cursor: not-allowed; }
+  :where(.btn, .btn-accent, .btn-outline, .btn-danger, .chip):disabled { opacity: 0.55; cursor: not-allowed; }
 
   /* High-visibility keyboard focus */
-  .btn:focus-visible, .chip:focus-visible, .accent-bg:focus-visible,
+  :where(.btn, .btn-accent, .btn-outline, .btn-danger, .chip, .accent-bg):focus-visible,
   [role="tab"].chip:focus-visible,
   button[aria-pressed="true"]:focus-visible,
   [role="tab"][aria-selected="true"]:focus-visible {
@@ -167,7 +182,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .btn, .chip { transition: none !important; }
+  .btn, .btn-accent, .btn-outline, .btn-danger, .chip { transition: none !important; }
 }
 
 /* ============================================================
@@ -378,3 +393,10 @@ html.large-taps #app-shell :where(button, .btn, .chip, input, select):not(.label
 html.large-taps #app-shell :where(textarea):not(.label *):not(.cnm-packaging-label *) {
   min-height: 88px;
 }
+
+/* Opaque dialog surfaces: the Chaotic background must not interfere with forms. */
+.cnm-dialog { background-color: #fff !important; }
+.dark .cnm-dialog { background-color: #18181b !important; }
+.cnm-dialog-header { background-color: #fff !important; }
+.dark .cnm-dialog-header { background-color: #18181b !important; }
+#root :where(input[type="checkbox"], input[type="radio"]), [role="dialog"] :where(input[type="checkbox"], input[type="radio"]) { accent-color: var(--cnm-action-bg); }

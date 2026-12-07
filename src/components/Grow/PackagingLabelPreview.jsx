@@ -269,7 +269,7 @@ export function buildPackagingLabelDataFromFinishedGood(lot = {}) {
   return {
     strainName,
     variantTag: variantTag && variantTag !== strainName ? variantTag : "",
-    species: coalesceText(labelMeta?.speciesDisplay, labelMeta?.species, lot?.species, lot?.scientificName, lot?.latinName, lot?.genusSpecies),
+    species: coalesceText(Array.isArray(lot?.sourceSpecies) ? lot.sourceSpecies.join(", ") : "", labelMeta?.speciesDisplay, labelMeta?.species, lot?.species, lot?.scientificName, lot?.latinName, lot?.genusSpecies),
     totalWeight: coalesceText(labelMeta?.totalWeight, lot?.totalWeight, deriveTotalWeight(lot)),
     capsuleCount: coalesceText(
       labelMeta?.capsuleCount,
@@ -283,6 +283,7 @@ export function buildPackagingLabelDataFromFinishedGood(lot = {}) {
     batchLot: coalesceText(labelMeta?.lotCode, lot?.lotCode, lot?.batchLot, buildFallbackLotCode(lot)),
     harvestedDate: formatDate(
       coalesceText(
+        ...(Array.isArray(lot?.harvestDates) ? [...lot.harvestDates].sort().reverse() : []),
         lot?.harvestedDate,
         lot?.harvestDate,
         lot?.sourceHarvestDate,
@@ -290,6 +291,7 @@ export function buildPackagingLabelDataFromFinishedGood(lot = {}) {
         lot?.inputSnapshot?.harvestedDate
       )
     ),
+    harvestDates: (Array.isArray(lot?.harvestDates) ? lot.harvestDates : []).map(formatDate).filter(Boolean),
     packedDate: formatDate(coalesceText(labelMeta?.packDate, lot?.packDate, lot?.createdDate, lot?.date, lot?.createdAt)),
     bestByDate: formatDate(coalesceText(labelMeta?.bestBy, labelMeta?.expirationDate, shelfLife?.bestBy, shelfLife?.bestByDate, shelfLife?.expirationDate, shelfLife?.expiresOn)),
     blurbTitle: blurb.title,
@@ -325,6 +327,7 @@ export function normalizePackagingLabelData(data = {}) {
     perCapsule: toText(source.perCapsule),
     batchLot: toText(source.batchLot),
     harvestedDate: formatDate(source.harvestedDate),
+    harvestDates: Array.isArray(source.harvestDates) ? source.harvestDates : [],
     packedDate: formatDate(source.packedDate),
     bestByDate: formatDate(source.bestByDate),
     blurbTitle: coalesceText(source.blurbTitle, "CHAOTIC NEUTRAL"),
@@ -1714,7 +1717,8 @@ export default function PackagingLabelPreview({
               ["Capsule count", labelData.capsuleCount],
               ["Per capsule", labelData.perCapsule],
               ["Batch / lot", labelData.batchLot],
-              ["Harvested", labelData.harvestedDate],
+              ["Harvested (latest recorded)", labelData.harvestedDate || "Not recorded"],
+              ["Source harvest dates", labelData.harvestDates?.join(", ") || labelData.harvestedDate || "Not recorded"],
               ["Packed", labelData.packedDate],
               ["Best by", labelData.bestByDate],
               ["Blurb heading", labelData.blurbTitle],

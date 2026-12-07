@@ -1,10 +1,11 @@
 // src/pages/QuickEdit.jsx
+import { getGrowDisplayType } from "../lib/growRecipeChoices.mjs";
 import React, { useMemo, useState } from "react";
 import { useParams, Link } from "react-router";
 import { useConfirm } from "../components/ui/ConfirmDialog";
 import { sortPhotoRecordsNewestFirst } from "../lib/photo-storage";
 
-const STAGES = ["Inoculated", "Colonizing", "Colonized", "Fruiting", "Harvested"];
+const STAGES = ["Inoculated", "Colonizing", "Colonized", "Fruiting", "Harvesting", "Harvested"];
 const STATUSES = ["Active", "Archived", "Contaminated"];
 
 function pickStageItems(byGrowStage, id, stage) {
@@ -105,13 +106,13 @@ export default function QuickEdit({
 
   const saveStage = async () => {
     if (stage && stage !== grow.stage && onUpdateStage) {
-      await onUpdateStage(grow.id, stage);
+      try { await onUpdateStage(grow.id, stage); } catch (error) { await confirm({ title: "Stage not saved", message: error?.message || "Unable to save stage.", confirmLabel: "OK" }); }
     }
   };
 
   const saveStatus = async () => {
     if (status && status !== grow.status && onUpdateStatus) {
-      await onUpdateStatus(grow.id, status);
+      try { await onUpdateStatus(grow.id, status); } catch (error) { await confirm({ title: "Status not saved", message: error?.message || "Unable to save status.", confirmLabel: "OK" }); }
     }
   };
 
@@ -179,7 +180,7 @@ export default function QuickEdit({
             {grow.strain || grow.abbreviation || "Grow"}
           </div>
           <div className="text-sm opacity-75">
-            {(grow.type || grow.growType || "—")} • Inoc: {inocDate || "—"} • ID:{" "}
+            {getGrowDisplayType(grow)} • Inoc: {inocDate || "—"} • ID:{" "}
             {grow.id?.slice?.(0, 8)}
           </div>
         </div>

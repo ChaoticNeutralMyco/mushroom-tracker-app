@@ -1,4 +1,6 @@
 // src/components/postprocess/PostProcessManager.jsx
+import { lockedLotUnitCost } from "../../lib/inventoryAccounting.mjs";
+import { traceForExistingLot } from "../../lib/harvestTrace.mjs";
 // postprocess-v50-trusted-package-final-disposition
 // postprocess-v49-trusted-finished-inventory-callable
 // postprocess-v48-outbound-quality-button-fix
@@ -466,29 +468,7 @@ function msrpSuggestion(unitCost, desiredMarginPercent = 60) {
   return roundCurrency(normalizedUnitCost / (1 - marginPct / 100));
 }
 
-function getLotUnitCost(lot = {}) {
-  const explicit =
-    lot?.costs?.unitCost ??
-    lot?.unitCost ??
-    lot?.costPerUnit ??
-    lot?.pricing?.unitCost ??
-    0;
-  const normalizedExplicit = Math.max(0, Number(explicit) || 0);
-  if (normalizedExplicit > 0) return roundCurrency(normalizedExplicit);
-
-  const batchTotal =
-    lot?.costs?.batchTotalCost ??
-    lot?.batchTotalCost ??
-    lot?.costs?.totalCost ??
-    lot?.totalCost ??
-    0;
-  const quantity = Number(lot?.initialQuantity || lot?.quantity || 0) || 0;
-  if (quantity > 0 && Number(batchTotal) > 0) {
-    return roundCurrency(Number(batchTotal) / quantity);
-  }
-  return 0;
-}
-
+function getLotUnitCost(lot = {}) { return roundCurrency(lockedLotUnitCost(lot) ?? 0); }
 
 function inferCapsuleFillWeightGFromText(...values) {
   const text = values
@@ -2182,7 +2162,8 @@ export default function PostProcessManager({
   }
 
   const [activeTab, setActiveTab] = useState(focusFinishedLotId ? "finished" : "dry");
-  const [materialLots, setMaterialLots] = useState([]);
+  const [rawMaterialLots, setMaterialLots] = useState([]);
+  const materialLots = useMemo(() => rawMaterialLots.map(lot => traceForExistingLot(lot, grows)), [rawMaterialLots, grows]);
   const [processBatches, setProcessBatches] = useState([]);
   const [movements, setMovements] = useState([]);
   const [recipes, setRecipes] = useState([]);
@@ -2279,7 +2260,7 @@ export default function PostProcessManager({
     if (focusGrowId) {
       setActiveTab("dry");
     }
-  }, [focusFinishedLotId, focusGrowId]);
+  }, [focusFinishedLotId, focusGrowId, location.search]);
 
 
   const hasPostProcessModalOpen = Boolean(
@@ -2596,8 +2577,8 @@ export default function PostProcessManager({
         if (a.id === focusGrowId) return -1;
         if (b.id === focusGrowId) return 1;
       }
-      const aDate = parseAnyDate(a?.harvestedAt || a?.updatedAt || a?.createdAt) || new Date(0);
-      const bDate = parseAnyDate(b?.harvestedAt || b?.updatedAt || b?.createdAt) || new Date(0);
+      const aDate = parseAnyDate(getGrowHarvestDate(a)) || new Date(0);
+      const bDate = parseAnyDate(getGrowHarvestDate(b)) || new Date(0);
       return bDate - aDate;
     });
 
@@ -4535,7 +4516,9 @@ export default function PostProcessManager({
           <DetailStat label="Available" value={formatQty(getLotAvailableQuantity(lot), unit, getQtyDigits(unit))} />
           <DetailStat label="Allocated" value={formatQty(lot?.allocatedQuantity, unit, getQtyDigits(unit))} />
           <DetailStat label="Reserved" value={formatQty(getLotReservedQuantity(lot), unit, getQtyDigits(unit))} />
-          <DetailStat label="Unit cost" value={money(getLotUnitCost(lot))} />
+          <DetailStat label="Unit cost" value={lot.sourceCostIncomplete ? "Incomplete" : money(getLotUnitCost(lot))} />
+          <DetailStat label="Harvest date(s)" value={lot.harvestDates?.join(", ") || "Not recorded"} />
+          <DetailStat label="Species" value={lot.species || "Not recorded"} />
           <DetailStat label="Status" value={getLotStatus(lot)} />
         </div>
 
@@ -5347,7 +5330,7 @@ export default function PostProcessManager({
                     "Existing operational history stays visible and safety actions remain available after a downgrade.",
                 })
               }
-              className="rounded-full accent-bg px-4 py-2 text-sm font-semibold text-white"
+              className="btn btn-accent"
             >
               View Lab access
             </button>
@@ -5746,7 +5729,9 @@ export default function PostProcessManager({
                         label="Allocated"
                         value={formatQty(lot?.allocatedQuantity, lot?.unit || "g")}
                       />
-                      <DetailStat label="Unit cost" value={money(getLotUnitCost(lot))} />
+                      <DetailStat label="Harvest date(s)" value={lot.harvestDates?.join(", ") || "Not recorded"} />
+                      <DetailStat label="Species" value={lot.species || "Not recorded"} />
+                      <DetailStat label="Unit cost" value={lot.sourceCostIncomplete ? "Incomplete" : money(getLotUnitCost(lot))} />
                       <DetailStat
                         label="Batch cost"
                         value={money(lot?.batchTotalCost || lot?.costs?.batchTotalCost || 0)}

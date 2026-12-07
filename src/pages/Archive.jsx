@@ -1,4 +1,5 @@
 // src/pages/Archive.jsx
+import { getGrowDisplayType } from "../lib/growRecipeChoices.mjs";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   collection,
@@ -280,7 +281,7 @@ function UnarchiveModal({ grow, onClose, onSubmit }) {
           <div className="bg-zinc-50 dark:bg-zinc-800 rounded-xl p-3 space-y-1">
             <div className="font-medium">{grow?.abbreviation || grow?.id}</div>
             <div className="text-xs text-zinc-500">
-              {grow?.growType} — {grow?.strain}
+              {getGrowDisplayType(grow)} — {grow?.strain}
             </div>
             <div className="flex flex-wrap gap-3 mt-1">
               <StatText label="Previous stage" value={grow?.stage || "—"} />
@@ -368,7 +369,7 @@ function UnarchiveModal({ grow, onClose, onSubmit }) {
           <button
             type="submit"
             disabled={isSubmitting}
-            className="px-3 py-1.5 rounded-full accent-bg text-white disabled:cursor-not-allowed disabled:opacity-60"
+            className="btn btn-accent disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isSubmitting ? "Checking limit…" : "Confirm Unarchive"}
           </button>
@@ -771,12 +772,12 @@ export default function Archive({ grows: growsProp, onUpdateGrow }) {
                   <div className="min-w-0 flex-1">
                     <div className="font-mono text-sm truncate">{g.abbreviation || g.id}</div>
                     <div className="text-xs text-zinc-500 truncate">
-                      {g.growType} — {g.strain} — {label}
+                      {getGrowDisplayType(g)} — {g.strain} — {label}
                       {" · "}Remaining: {g.amountAvailable ?? 0} {g.amountUnit || g.volumeUnit || ""}
                     </div>
                   </div>
                   <button
-                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full accent-bg text-white"
+                    className="btn btn-accent"
                     onClick={() => setSelected(g)}
                     title="Unarchive"
                   >

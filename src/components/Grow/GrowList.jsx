@@ -1,4 +1,6 @@
 // src/components/Grow/GrowList.jsx
+import { STANDARD_GROW_FORMATS, getGrowDisplayType, uniqueGrowFormats, growFormatKey } from "../../lib/growRecipeChoices.mjs";
+import { recordedGrowCost } from "../../lib/growCost.mjs";
 // sop-v52-reconnect-workflow-toolkit
 
 import React, { useEffect, useMemo, useState, useCallback } from "react";
@@ -29,6 +31,7 @@ import {
 } from "../../lib/growFilters";
 import GrowForm from "./GrowForm";
 import { enqueueReusablesForGrow } from "../../lib/clean-queue";
+import { readStageDate, localStageDate, prepareStagePatch, StageDateCancelled } from "../../lib/stageDates.js";
 
 /**
  * Dashboard/Archive Grow List
@@ -78,14 +81,7 @@ function fmtDateYYYYMMDD(v) {
 }
 
 function stageDateString(grow) {
-  const cur = normalizeStage(grow?.stage || "");
-  const field = STAGE_TS_FIELD[cur];
-  const primary =
-    (field && grow?.[field]) ||
-    grow?.inoculationDate ||
-    grow?.inoc ||
-    grow?.createdAt;
-  return fmtDateYYYYMMDD(primary) || "—";
+  return readStageDate(grow, normalizeStage(grow?.stage)) || "—";
 }
 
 function getCreatedMs(grow) {
@@ -198,6 +194,7 @@ export default function GrowList({
   onUpdateStatus,
   onUpdateStage,
   onUpdateGrow,
+  autoStampStageDates = true,
   onValidateReactivationBatch,
   onReactivateGrowBatch,
   onDeleteGrow,
@@ -234,7 +231,6 @@ export default function GrowList({
   const [dataset, setDataset] = useState("active"); // "active" | "stored" | "archived"
   const [q, setQ] = useState("");
 
-  const TYPE_OPTIONS = ["Agar", "LC", "Grain Jar", "Bulk", "Other"];
   const STAGE_OPTIONS = [
     "Inoculated",
     "Colonizing",
@@ -352,6 +348,8 @@ export default function GrowList({
     return itemsActiveOnly;
   }, [dataset, itemsActiveOnly, itemsStoredOnly, itemsArchived]);
 
+  const TYPE_OPTIONS = uniqueGrowFormats([...STANDARD_GROW_FORMATS, ...itemsActiveRaw.map(getGrowDisplayType), ...itemsArchived.map(getGrowDisplayType)]);
+
   // ---------- Auto-fix fully consumed grows (legacy consumables) ----------
   useEffect(() => {
     const uid = auth.currentUser?.uid;
@@ -381,7 +379,11 @@ export default function GrowList({
             archivedAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
-          if (!g.consumedAt) patch.consumedAt = serverTimestamp();
+          const transitioning = normalizeStage(g.stage) !== "Consumed";
+          if (!g.consumedAt && transitioning) patch.consumedAt = serverTimestamp();
+          if (transitioning && STAGE_FLOW.includes(normalizeStage(g.stage))) patch.stageBeforeDisposition = normalizeStage(g.stage);
+          const consumedDate = readStageDate(g, "Consumed");
+          if (consumedDate || normalizeStage(g.stage) !== "Consumed") patch["stageDates.Consumed"] = consumedDate || localStageDate();
           if (g.recipeId && !g.cleanQueued) patch.cleanQueued = true;
 
           await updateDoc(doc(db, "users", uid, "grows", g.id), patch);
@@ -476,37 +478,9 @@ export default function GrowList({
   const suppliesMap = hasSuppliesProp ? propSuppliesMap : fetchedSuppliesMap;
   const recipesMap = hasRecipesProp ? propRecipesMap : fetchedRecipesMap;
 
-  // Compute per-grow normalized cost from recipe+supplies (fallback to stored grow.cost)
-  // Uses PER-SERVING cost: batch cost ÷ recipe.yield
-  const computedCosts = useMemo(() => {
-    const map = new Map();
-    const source = [...itemsActiveOnly, ...itemsStoredOnly, ...itemsArchived];
-
-    for (const g of source) {
-      let cost = null;
-
-      const stored = Number(g?.cost);
-      const hasStored = Number.isFinite(stored) && stored >= 0;
-
-      const itemsArr = resolveRecipeItemsForGrow(g, recipesMap);
-      let derived = null;
-
-      if (itemsArr) {
-        const batchCost = computeItemsCost(itemsArr, suppliesMap);
-        const y = getRecipeYieldForGrow(g, recipesMap);
-        const divisor = y > 0 ? y : 1;
-        derived = Math.max(0, Number(((batchCost || 0) / divisor).toFixed(2)));
-      }
-
-      if (derived != null) cost = derived;
-      else if (hasStored) cost = stored;
-      else cost = null;
-
-      map.set(g.id, cost);
-    }
-
-    return map;
-  }, [itemsActiveOnly, itemsStoredOnly, itemsArchived, recipesMap, suppliesMap]);
+  const computedCosts = useMemo(() => new Map(
+    [...itemsActiveOnly, ...itemsStoredOnly, ...itemsArchived].map(g => [g.id, recordedGrowCost(g)])
+  ), [itemsActiveOnly, itemsStoredOnly, itemsArchived]);
 
   // ---------- Abbreviation migration guard ----------
   useEffect(() => {
@@ -628,7 +602,7 @@ export default function GrowList({
       String(g.strain || "")
         .toLowerCase()
         .includes(qq) ||
-      String(g.type || "")
+      getGrowDisplayType(g)
         .toLowerCase()
         .includes(qq) ||
       String(g.abbreviation || g.abbr || "")
@@ -636,7 +610,7 @@ export default function GrowList({
         .includes(qq);
 
     const matchType = (g) =>
-      ts.size === 0 || ts.has(normalizeType(g.type || g.growType));
+      ts.size === 0 || [...ts].some(type => growFormatKey(type) === growFormatKey(getGrowDisplayType(g)));
 
     const matchStage = (g) =>
       ss.size === 0 || ss.has(normalizeStage(g.stage || ""));
@@ -719,12 +693,26 @@ export default function GrowList({
   const applyStage = async (id, stage) => {
     const uid = auth.currentUser?.uid;
     if (!uid) return;
-    await updateDoc(doc(db, "users", uid, "grows", id), {
-      stage,
-      updatedAt: serverTimestamp(),
-    });
-    setLocalStage((p) => ({ ...p, [id]: stage }));
-    onUpdateStage?.(id, stage);
+    try {
+      if (onUpdateStage) await onUpdateStage(id, stage);
+      else {
+        const grow = items.find((g) => g.id === id);
+        if (!grow) throw new Error("Grow not found.");
+        let patch = await prepareStagePatch(grow, { stage, updatedAt: serverTimestamp() }, { autoStamp: autoStampStageDates });
+        if (stage === "Harvested") patch = { ...patch, status: "Archived", archived: true, harvestedAt: serverTimestamp(), archivedAt: serverTimestamp() };
+        await updateDoc(doc(db, "users", uid, "grows", id), patch);
+        if (stage === "Harvested") { try { await enqueueReusablesForGrow(uid, id); } catch {} }
+      }
+      setLocalStage((p) => ({ ...p, [id]: stage }));
+      if (stage === "Harvested") {
+        setLocalStatus((p) => ({ ...p, [id]: "Archived" }));
+        setLocalArchived((p) => ({ ...p, [id]: true }));
+      }
+      return true;
+    } catch (error) {
+      if (!(error instanceof StageDateCancelled)) await confirm({ title: "Stage not saved", message: error?.message || "Unable to advance stage.", confirmLabel: "OK" });
+      return false;
+    }
   };
 
   const applyDelete = async (id) => {
@@ -772,27 +760,7 @@ export default function GrowList({
     if (!next) return;
     if (!(await confirm(`Advance stage to "${next}"?`))) return;
 
-    const uid = auth.currentUser?.uid;
-    if (!uid) return;
-
-    if (next === "Harvested") {
-      await updateDoc(doc(db, "users", uid, "grows", grow.id), {
-        stage: "Harvested",
-        harvestedAt: serverTimestamp(),
-        status: "Archived",
-        archived: true,
-        archivedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      setLocalStage((p) => ({ ...p, [grow.id]: "Harvested" }));
-      setLocalStatus((p) => ({ ...p, [grow.id]: "Archived" }));
-      setLocalArchived((p) => ({ ...p, [grow.id]: true }));
-      try {
-        await enqueueReusablesForGrow(uid, grow.id);
-      } catch {}
-    } else {
-      await applyStage(grow.id, next);
-    }
+    await applyStage(grow.id, next);
   };
 
   const handleArchiveToggle = async (grow) => {
@@ -832,27 +800,10 @@ export default function GrowList({
     if (!eligibleForStagePlus.length) return;
     if (!(await confirm(`Advance stage for ${eligibleForStagePlus.length} grow(s)?`))) return;
 
-    await Promise.all(
-      eligibleForStagePlus.map(async ({ id, next }) => {
-        if (next === "Harvested") {
-          const uid = auth.currentUser?.uid;
-          if (!uid) return;
-          await updateDoc(doc(db, "users", uid, "grows", id), {
-            stage: "Harvested",
-            harvestedAt: serverTimestamp(),
-            status: "Archived",
-            archived: true,
-            archivedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          try {
-            await enqueueReusablesForGrow(uid, id);
-          } catch {}
-        } else {
-          await applyStage(id, next);
-        }
-      })
-    );
+    // Sequential entry prevents overlapping manual-date dialogs. Cancel stops the remaining batch.
+    for (const { id, next } of eligibleForStagePlus) {
+      if (!(await applyStage(id, next))) return;
+    }
 
     clearSel();
   };
@@ -972,7 +923,7 @@ export default function GrowList({
     ({ grow, style }) => {
       const abbr = grow.abbreviation || grow.abbr || grow.subName || "";
       const strain = grow.strain || "Unknown strain";
-      const type = grow.type || grow.growType || "";
+      const type = getGrowDisplayType(grow);
       const stage = localStage[grow.id] || grow.stage || "—";
       const status = localStatus[grow.id] || grow.status || "—";
 
@@ -1051,9 +1002,7 @@ export default function GrowList({
                   SOP
                 </span>
               ) : null}
-              {costNumber !== null && (
-                <span className="chip">${Number(costNumber).toFixed(2)}</span>
-              )}
+              <span className="chip" title="Recorded grow cost">{costNumber !== null ? `$${Number(costNumber).toFixed(2)}` : "Cost not recorded"}</span>
             </div>
             <div className="break-words text-xs opacity-70">
               Stage date: {dateTxt} • Strain: {strain}
@@ -1359,6 +1308,7 @@ export default function GrowList({
             onClose={() => setEditingGrowFull(null)}
             onSaveComplete={() => setEditingGrowFull(null)}
             onUpdateGrow={onUpdateGrow}
+            autoStampStageDates={autoStampStageDates}
             grows={[...itemsActiveRaw, ...itemsArchived]}
             recipes={Array.isArray(recipes) ? recipes : []}
             supplies={Array.isArray(supplies) ? supplies : []}

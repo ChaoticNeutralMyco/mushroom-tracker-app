@@ -14,8 +14,10 @@ const providerSource = readSource("../../src/providers/SubscriptionProvider.jsx"
 
 describe("live subscription foundation wiring", () => {
   it("wraps the live application in the subscription provider", () => {
-    expect(mainSource).toContain("<SubscriptionProvider>");
-    expect(mainSource).toContain("<App />");
+    expect(mainSource).toContain("import(\"./AppRoot.jsx\")");
+    expect(mainSource).toContain("<AppRoot />");
+    const rootSource = readSource("../../src/AppRoot.jsx");
+    expect(rootSource).toContain("<SubscriptionProvider><AppUpdateProvider><App /></AppUpdateProvider></SubscriptionProvider>");
   });
 
   it("mounts the required trial notice without adding feature gates", () => {

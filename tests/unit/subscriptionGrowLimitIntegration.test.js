@@ -64,7 +64,7 @@ describe("active-grow limit live integration", () => {
     );
 
     expect(updateStageSource).toContain(
-      "assertGrowReactivationAllowed(currentGrow, patch)"
+      "return onUpdateGrow(growId, patch)"
     );
     expect(updateStatusSource).toContain(
       "assertGrowReactivationAllowed(currentGrow, patch)"

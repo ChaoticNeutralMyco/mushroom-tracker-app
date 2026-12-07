@@ -3,6 +3,7 @@
 // Adds audit fields: unitCostApplied, totalCostApplied, unit (stock unit snapshot).
 
 import { db } from "../firebase-config";
+import { roundRecipeQuantity } from "./units.js";
 import {
   doc,
   getDoc,
@@ -19,15 +20,6 @@ const n = (v, d = 0) => {
   const x = Number(v);
   return Number.isFinite(x) ? x : d;
 };
-
-function isCountUnit(u) {
-  const x = norm(u);
-  return x === "count" || x === "plate" || x === "jar" || x === "dish" || x === "item";
-}
-
-function roundForUnit(val, unit) {
-  return isCountUnit(unit) ? Math.ceil(Math.max(0, n(val, 0))) : Math.max(0, n(val, 0));
-}
 
 function getRecipeYield(recipe = {}) {
   const qty =
@@ -235,7 +227,8 @@ export async function consumeRecipeForBatch(...args) {
     if (base <= 0) continue;
 
     const neededRaw = base * scale;
-    const needed = roundForUnit(neededRaw, unit);
+    const supply = await readSupply(uid, supplyId);
+    const needed = roundRecipeQuantity(neededRaw, supply?.unit || unit);
     if (needed <= 0) continue;
 
     const { unit: stockUnit, cost: unitCostLocked } = await decrementSupply(uid, supplyId, needed);
@@ -273,16 +266,16 @@ async function computeNeeds(uid, recipeOrId, { perQty, perUnit }) {
     }
   }
 
-  const needs = (recipe.items || [])
-    .map((line) => {
+  const needs = (await Promise.all((recipe.items || [])
+    .map(async (line) => {
       const supplyId = line?.supplyId || line?.id || null;
       const base = n(line?.amount, 0);
       const unit = line?.unit || line?.amountUnit || "";
       if (!supplyId || base <= 0) return null;
-      const amt = roundForUnit(base * scale, unit);
+      const supply = await readSupply(uid, supplyId);
+      const amt = roundRecipeQuantity(base * scale, supply?.unit || unit);
       return amt > 0 ? { supplyId, amount: amt, unit } : null;
-    })
-    .filter(Boolean);
+    }))).filter(Boolean);
 
   return { recipe, needs };
 }

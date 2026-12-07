@@ -1,6 +1,6 @@
 // src/components/recipes/SopWorkflowToolkit.jsx
 // sop-v52-reconnect-workflow-toolkit
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Calculator,
   ChevronDown,
@@ -15,45 +15,12 @@ import {
   ShieldCheck,
   Sprout,
 } from "lucide-react";
-import {
-  calculateCvgBatch,
-  calculateGrainBatch,
-  calculateLiquidCulture,
-  calculatePopcornPcHydration,
-  calculateSpawnRatio,
-} from "../../lib/cultivationCalculators";
-import { CLEAN_WORK_CHECKLISTS, WORKFLOW_TEMPLATES } from "../../lib/sopTemplates";
-import { formatAmount } from "../../lib/units";
+import { db, auth } from "../../firebase-config";
+import { collection, doc, onSnapshot, setDoc, writeBatch } from "firebase/firestore";
+import { onAuthStateChanged } from "firebase/auth";
+import { canonicalUnit, formatAmount, roundRecipeQuantity, isWholeCountUnit } from "../../lib/units";
 import { printElementBySelector } from "../../lib/sopPrint";
 import { SUBSCRIPTION_FEATURE_KEYS } from "../../lib/subscriptionPlans.js";
-
-const CALCULATOR_OPTIONS = [
-  {
-    id: "grainBatch",
-    label: "Grain batch",
-    description: "Plan consistent finished jars or bags by target hydrated weight.",
-  },
-  {
-    id: "popcorn",
-    label: "Popcorn PC hydration",
-    description: "Estimate hydrated yield from dry popcorn and target bag weight.",
-  },
-  {
-    id: "lc",
-    label: "LC recipe",
-    description: "Scale broth volume, sugar percentage, and jar fill targets.",
-  },
-  {
-    id: "cvg",
-    label: "CVG substrate",
-    description: "Scale dry substrate components and hydration target by final batch weight.",
-  },
-  {
-    id: "spawnRatio",
-    label: "Spawn ratio",
-    description: "Compare spawn and substrate weight as a 1:x ratio.",
-  },
-];
 
 const RUN_LOG_ROWS = [
   "Batch / session ID",
@@ -113,60 +80,6 @@ function CalculatorResultCard({ label, value, hint }) {
       ) : null}
     </div>
   );
-}
-
-function getCalculatorRows(activeCalculator, result = {}) {
-  if (activeCalculator === "lc") {
-    return [
-      ["Water / final volume", `${formatAmount(result.waterMl)} ml`, "Use as your target batch volume"],
-      ["Sugar", `${formatAmount(result.sugarG)} g`, `${formatAmount(result.sugarPercent)}% of batch volume`],
-      ["Optional nutrient", `${formatAmount(result.nutrientG)} g`, "Set to 0 when not used"],
-      [
-        "Per jar fill",
-        `${formatAmount(result.perJarMl)} ml`,
-        `Approx. ${formatAmount(result.estimatedJarCapacityMl)} ml jar at ${formatAmount(result.fillPercent)}% fill`,
-      ],
-    ];
-  }
-
-  if (activeCalculator === "popcorn") {
-    return [
-      ["Estimated hydrated weight", `${formatAmount(result.hydratedWeightG)} g`, "Dry grain plus expected absorbed water"],
-      ["Water gain estimate", `${formatAmount(result.absorbedWaterEstimateG)} g`, "Planning estimate only"],
-      ["Full target bags", `${formatAmount(result.estimatedFullBags)} bags`, `${formatAmount(result.targetBagWeightG)} g target weight`],
-      [
-        "Dry grain per target bag",
-        `${formatAmount(result.dryGrainPerTargetBagG)} g`,
-        `Approx. ${formatAmount(result.waterPerTargetBagG)} g water gain per bag`,
-      ],
-    ];
-  }
-
-  if (activeCalculator === "cvg") {
-    return [
-      ["Dry total", `${formatAmount(result.dryTotalG)} g`, "Total dry ingredients"],
-      ["Water", `${formatAmount(result.waterMl)} ml`, `${formatAmount(result.dryHydrationMultiplier)}× dry weight`],
-      ["Coir", `${formatAmount(result.coirG)} g`, `${formatAmount(result.coirPercent)}% of dry mix`],
-      ["Vermiculite", `${formatAmount(result.vermiculiteG)} g`, `${formatAmount(result.vermiculitePercent)}% of dry mix`],
-      ["Gypsum", `${formatAmount(result.gypsumG)} g`, `${formatAmount(result.gypsumPercent)}% of dry mix`],
-    ];
-  }
-
-  if (activeCalculator === "spawnRatio") {
-    return [
-      ["Current ratio", `1:${formatAmount(result.currentRatio)}`, `${formatAmount(result.spawnPercent)}% spawn / ${formatAmount(result.substratePercent)}% substrate`],
-      ["Total mixed weight", `${formatAmount(result.totalG)} g`, "Spawn plus substrate"],
-      ["Substrate for target", `${formatAmount(result.targetSubstrateForSpawnG)} g`, `For current spawn at 1:${formatAmount(result.targetRatio)}`],
-      ["Spawn for current substrate", `${formatAmount(result.targetSpawnForSubstrateG)} g`, `To hit 1:${formatAmount(result.targetRatio)} with current substrate`],
-    ];
-  }
-
-  return [
-    ["Hydrated target", `${formatAmount(result.hydratedTargetG)} g`, "Target finished grain weight"],
-    ["With overage", `${formatAmount(result.hydratedTargetWithOverageG)} g`, `${formatAmount(result.overagePercent)}% buffer`],
-    ["Dry grain estimate", `${formatAmount(result.dryGrainNeededG)} g`, "Back-calculated from hydration gain"],
-    ["Water gain estimate", `${formatAmount(result.absorbedWaterEstimateG)} g`, "Expected absorbed weight"],
-  ];
 }
 
 function buildWorkflowSopText(template, checklists, calculatorMeta, calculatorRows) {
@@ -349,6 +262,8 @@ function SopPrintDocument({ template, checklists, calculatorMeta, calculatorRows
 }
 
 export default function SopWorkflowToolkit({
+  recipes = [],
+  supplies = [],
   onUseTemplate,
   onStartGrowFromTemplate,
   canUseSopWorkflows = true,
@@ -356,88 +271,81 @@ export default function SopWorkflowToolkit({
   onSubscriptionFeatureBlocked = () => false,
 }) {
   const [showSopToolkit, setShowSopToolkit] = useState(true);
-  const [selectedWorkflowId, setSelectedWorkflowId] = useState(
-    WORKFLOW_TEMPLATES[0]?.id || ""
-  );
-  const [activeCalculator, setActiveCalculator] = useState("grainBatch");
-  const [calculatorInputs, setCalculatorInputs] = useState({
-    lc: {
-      batchVolumeMl: "500",
-      sugarPercent: "4",
-      nutrientPercent: "0",
-      jarCount: "1",
-      fillPercent: "70",
-    },
-    popcorn: {
-      dryGrainG: "2000",
-      hydrationGainPercent: "35",
-      targetBagWeightG: "960",
-    },
-    grainBatch: {
-      targetBags: "8",
-      targetBagWeightG: "960",
-      hydrationGainPercent: "35",
-      overagePercent: "5",
-    },
-    cvg: {
-      targetSubstrateG: "5000",
-      dryHydrationMultiplier: "4",
-      coirPercent: "70",
-      vermiculitePercent: "25",
-      gypsumPercent: "5",
-    },
-    spawnRatio: {
-      spawnG: "1000",
-      substrateG: "3000",
-      targetRatio: "3",
-    },
-  });
-
-  const selectedWorkflowTemplate = useMemo(() => {
-    return (
-      WORKFLOW_TEMPLATES.find((template) => template.id === selectedWorkflowId) ||
-      WORKFLOW_TEMPLATES[0]
-    );
-  }, [selectedWorkflowId]);
-
-  const activeCalculatorMeta = useMemo(() => {
-    return (
-      CALCULATOR_OPTIONS.find((option) => option.id === activeCalculator) ||
-      CALCULATOR_OPTIONS[0]
-    );
-  }, [activeCalculator]);
-
-  const activeCalculatorResult = useMemo(() => {
-    if (activeCalculator === "lc") {
-      return calculateLiquidCulture(calculatorInputs.lc);
-    }
-    if (activeCalculator === "popcorn") {
-      return calculatePopcornPcHydration(calculatorInputs.popcorn);
-    }
-    if (activeCalculator === "cvg") {
-      return calculateCvgBatch(calculatorInputs.cvg);
-    }
-    if (activeCalculator === "spawnRatio") {
-      return calculateSpawnRatio(calculatorInputs.spawnRatio);
-    }
-    return calculateGrainBatch(calculatorInputs.grainBatch);
-  }, [activeCalculator, calculatorInputs]);
-
-  const activeCalculatorRows = useMemo(
-    () => getCalculatorRows(activeCalculator, activeCalculatorResult),
-    [activeCalculator, activeCalculatorResult]
-  );
-
-  const updateCalculatorInput = (group, field, value) => {
-    setCalculatorInputs((prev) => ({
-      ...prev,
-      [group]: {
-        ...(prev[group] || {}),
-        [field]: value,
-      },
-    }));
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState("");
+  const [workflows, setWorkflows] = useState([]);
+  const [uid, setUid] = useState(null);
+  const [draft, setDraft] = useState(null);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [calculatorId, setCalculatorId] = useState("");
+  const [target, setTarget] = useState("");
+  useEffect(() => onAuthStateChanged(auth, user => {
+    setUid(user?.uid || null); setWorkflows([]); setDraft(null); setSelectedWorkflowId(""); setNotice("");
+  }), []);
+  useEffect(() => {
+    if (!uid) return;
+    return onSnapshot(collection(db, "users", uid, "settings"), snap => {
+      setWorkflows(snap.docs.filter(d => d.data().kind === "userWorkflow").map(d => ({...d.data(), id:d.id})));
+    }, error => setNotice(error.message));
+  }, [uid]);
+  const activeWorkflows = workflows.filter(w => !w.archived);
+  const selectedWorkflowTemplate = activeWorkflows.find(w => w.id === selectedWorkflowId);
+  const checklists = selectedWorkflowTemplate?.checklists || [];
+  const blank = () => ({title:"", subtitle:"", summary:"", category:"Agar", recipeScope:"production", yield:1, servingLabel:"", instructions:"", tagsText:"", checklistText:"", taskText:""});
+  const editWorkflow = (w, duplicate = false) => {
+    if (!requestWorkflowAccess("Build a workflow")) return;
+    setDraft(w ? {...blank(), ...w, id: duplicate ? undefined : w.id, revision: duplicate ? 0 : w.revision, title: duplicate ? w.title + " (copy)" : w.title,
+      tagsText:(w.tags || []).join(", "), checklistText:(w.checklistItems || []).map(x=>x.label).join("\n"),
+      taskText:(w.taskTemplates || []).map(x=>x.title+" | "+x.dueOffsetDays).join("\n")} : blank());
+    setNotice("");
   };
-
+  const saveWorkflow = async () => {
+    if (!uid || !draft || busy || !requestWorkflowAccess("Save workflow")) return;
+    if (!draft.title.trim() || !draft.instructions.trim() || !(Number.isFinite(Number(draft.yield)) && Number(draft.yield)>0)) {setNotice("Enter a title, positive yield and instructions."); return;}
+    const lines = text => String(text || "").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    const checklistItems = lines(draft.checklistText).map((label,i)=>({id:"check-"+i,label,stage:"General",category:"Workflow",detail:""}));
+    const taskTemplates = lines(draft.taskText).map((line,i)=>{const [title,days] = line.split("|");return {id:"task-"+i,title:title.trim(),stage:"General",dueOffsetDays:Math.max(0,Number(days)||0),notes:""};});
+    const record = {kind:"userWorkflow",title:draft.title.trim(),recipeName:draft.title.trim(),subtitle:draft.subtitle,summary:draft.summary,category:draft.category,recipeScope:draft.recipeScope,yield:Number(draft.yield),servingLabel:draft.servingLabel,instructions:draft.instructions,tags:draft.tagsText.split(",").map(x=>x.trim()).filter(Boolean),checklistItems,taskTemplates,checklists:checklistItems.length?[{id:"workflow",title:"Workflow checklist",items:checklistItems.map(x=>x.label)}]:[],growDefaults:{type:draft.category,stage:"Inoculated",status:"Active"},archived:false,revision:Number(draft.revision||0)+1,updatedAt:new Date().toISOString()};
+    setBusy(true);
+    try {
+      // Each revision is a separate record so existing references remain valid.
+      const saved = doc(collection(db,"users",uid,"settings"));
+      const batch = writeBatch(db);
+      batch.set(saved,record);
+      if(draft.id) batch.set(doc(db,"users",uid,"settings",draft.id),{archived:true},{merge:true});
+      await batch.commit();
+      setSelectedWorkflowId(saved.id); setDraft(null); setNotice("Workflow saved.");
+    } catch(e){setNotice(e.message);} finally{setBusy(false);}
+  };
+  const archiveWorkflow = async () => {
+    if (!uid || !selectedWorkflowTemplate || !requestWorkflowAccess("Archive workflow")) return;
+    try {await setDoc(doc(db,"users",uid,"settings",selectedWorkflowId),{archived:true},{merge:true});setSelectedWorkflowId("");} catch(e){setNotice(e.message);}
+  };
+  const selectedRecipe = recipes.find(r=>r.id===calculatorId);
+  const baseYield = Number(selectedRecipe?.yieldQty ?? selectedRecipe?.yield);
+  const wholeYield = isWholeCountUnit(selectedRecipe?.servingLabel || selectedRecipe?.yieldUnit);
+  const validTarget = Number(target)>0 && baseYield>0 && Number.isFinite(Number(target)) && (!wholeYield || Number.isInteger(Number(target)));
+  const activeCalculatorMeta = {label:selectedRecipe?.name || "Saved recipe",description:validTarget ? "Scaled to "+target+" "+(selectedRecipe.servingLabel||"units") : "Select a saved recipe and target yield."};
+  const activeCalculatorRows = useMemo(()=>{
+    if(!selectedRecipe || !validTarget) return [];
+    const grouped = new Map();
+    for(const item of selectedRecipe.items || []){
+      const id = item.supplyId || item.id;
+      const supply = supplies.find(x=>x.id===id);
+      const unit = supply?.unit || item.unit || "";
+      const amount = Number(item.amount)*Number(target)/baseYield;
+      if(!Number.isFinite(amount) || amount<0) continue;
+      const need = roundRecipeQuantity(amount, unit);
+      const current=grouped.get(id) || {name:supply?.name||item.name||id, unit, need:0, supply};
+      current.need+=need; grouped.set(id,current);
+    }
+    return Array.from(grouped.values()).map(row=>{
+      const stock=row.supply?.quantity ?? row.supply?.qty ?? row.supply?.q;
+      const available=stock == null ? null : Number(stock);
+      const price=row.supply?.cost;
+      return [row.name, formatAmount(row.need)+" "+row.unit, (available===null||!Number.isFinite(available)?"Stock unknown":formatAmount(available)+" available · "+formatAmount(Math.max(0,row.need-available))+" short")+(price==null||!Number.isFinite(Number(price))?" · Cost unknown":" · $"+(Number(price)*row.need).toFixed(2))];
+    });
+  },[selectedRecipe,validTarget,target,baseYield,supplies]);
   const exportSelectedWorkflow = () => {
     if (!selectedWorkflowTemplate) return;
 
@@ -445,7 +353,7 @@ export default function SopWorkflowToolkit({
       `${cleanFileName(selectedWorkflowTemplate.title)}-${todayStamp()}.txt`,
       buildWorkflowSopText(
         selectedWorkflowTemplate,
-        CLEAN_WORK_CHECKLISTS,
+        checklists,
         activeCalculatorMeta,
         activeCalculatorRows
       )
@@ -480,87 +388,6 @@ export default function SopWorkflowToolkit({
     if (!selectedWorkflowTemplate) return;
     if (!requestWorkflowAccess("Start a new grow from an SOP template")) return;
     onStartGrowFromTemplate?.(selectedWorkflowTemplate);
-  };
-
-  const renderCalculatorInput = (group, field, label, suffix = "") => (
-    <label className="text-sm">
-      <span className="block text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">
-        {label}
-      </span>
-      <div className="flex items-center gap-2">
-        <input
-          type="number"
-          inputMode="decimal"
-          value={calculatorInputs[group]?.[field] ?? ""}
-          onChange={(e) => updateCalculatorInput(group, field, e.target.value)}
-          className="w-full rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2"
-        />
-        {suffix ? <span className="text-xs opacity-70 min-w-fit">{suffix}</span> : null}
-      </div>
-    </label>
-  );
-
-  const renderCalculatorResults = () => (
-    <div className={`grid grid-cols-1 sm:grid-cols-2 ${activeCalculator === "cvg" ? "xl:grid-cols-5" : "xl:grid-cols-4"} gap-3`}>
-      {activeCalculatorRows.map(([label, value, hint]) => (
-        <CalculatorResultCard key={label} label={label} value={value} hint={hint} />
-      ))}
-    </div>
-  );
-
-  const renderActiveCalculatorInputs = () => {
-    if (activeCalculator === "lc") {
-      return (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          {renderCalculatorInput("lc", "batchVolumeMl", "Batch volume", "ml")}
-          {renderCalculatorInput("lc", "sugarPercent", "Sugar", "%")}
-          {renderCalculatorInput("lc", "nutrientPercent", "Optional nutrient", "%")}
-          {renderCalculatorInput("lc", "jarCount", "Jar count")}
-          {renderCalculatorInput("lc", "fillPercent", "Fill target", "%")}
-        </div>
-      );
-    }
-
-    if (activeCalculator === "popcorn") {
-      return (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {renderCalculatorInput("popcorn", "dryGrainG", "Dry popcorn", "g")}
-          {renderCalculatorInput("popcorn", "hydrationGainPercent", "Expected gain", "%")}
-          {renderCalculatorInput("popcorn", "targetBagWeightG", "Target bag weight", "g")}
-        </div>
-      );
-    }
-
-    if (activeCalculator === "cvg") {
-      return (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          {renderCalculatorInput("cvg", "targetSubstrateG", "Target hydrated batch", "g")}
-          {renderCalculatorInput("cvg", "dryHydrationMultiplier", "Water multiplier", "× dry")}
-          {renderCalculatorInput("cvg", "coirPercent", "Coir parts", "%")}
-          {renderCalculatorInput("cvg", "vermiculitePercent", "Verm parts", "%")}
-          {renderCalculatorInput("cvg", "gypsumPercent", "Gypsum parts", "%")}
-        </div>
-      );
-    }
-
-    if (activeCalculator === "spawnRatio") {
-      return (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {renderCalculatorInput("spawnRatio", "spawnG", "Spawn", "g")}
-          {renderCalculatorInput("spawnRatio", "substrateG", "Substrate", "g")}
-          {renderCalculatorInput("spawnRatio", "targetRatio", "Target ratio", "1:x")}
-        </div>
-      );
-    }
-
-    return (
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {renderCalculatorInput("grainBatch", "targetBags", "Target bags")}
-        {renderCalculatorInput("grainBatch", "targetBagWeightG", "Target bag weight", "g")}
-        {renderCalculatorInput("grainBatch", "hydrationGainPercent", "Expected gain", "%")}
-        {renderCalculatorInput("grainBatch", "overagePercent", "Batch overage", "%")}
-      </div>
-    );
   };
 
   return (
@@ -606,7 +433,8 @@ export default function SopWorkflowToolkit({
                   onChange={(e) => setSelectedWorkflowId(e.target.value)}
                   className="rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2 text-sm"
                 >
-                  {WORKFLOW_TEMPLATES.map((template) => (
+                  <option value="">Select saved workflow</option>
+                  {activeWorkflows.map((template) => (
                     <option key={template.id} value={template.id}>
                       {template.title}
                     </option>
@@ -614,6 +442,20 @@ export default function SopWorkflowToolkit({
                 </select>
               </div>
 
+              <div className="flex flex-wrap gap-2">
+                <button className="btn btn-accent" onClick={()=>editWorkflow()}>New Workflow / SOP</button>
+                {selectedWorkflowTemplate && <><button className="btn" onClick={()=>editWorkflow(selectedWorkflowTemplate)}>Edit / new revision</button><button className="btn" onClick={()=>editWorkflow(selectedWorkflowTemplate,true)}>Duplicate</button><button className="btn" onClick={archiveWorkflow}>Archive</button></>}
+              </div>
+              {notice && <p role="status" className="text-sm">{notice}</p>}
+              {draft && <div className="grid gap-2 rounded-xl border p-3">
+                {["title","subtitle","summary","servingLabel","tagsText"].map(key=><label key={key} className="text-sm">{({title:"Title",subtitle:"Subtitle",summary:"Summary",servingLabel:"Yield unit",tagsText:"Tags (comma separated)"})[key]}<input className="w-full border rounded p-2 bg-transparent" value={draft[key]} onChange={e=>setDraft({...draft,[key]:e.target.value})}/></label>)}
+                <label>Category<select className="w-full border rounded p-2 bg-transparent" value={draft.category} onChange={e=>setDraft({...draft,category:e.target.value})}>{["Agar","LC","Grain Jar","Bulk","Other"].map(x=><option key={x}>{x}</option>)}</select></label>
+                <label>Scope<select className="w-full border rounded p-2 bg-transparent" value={draft.recipeScope} onChange={e=>setDraft({...draft,recipeScope:e.target.value})}><option value="production">Production</option><option value="post-production">Post Production</option></select></label>
+                <label>Default yield<input type="number" min="0.0001" className="w-full border rounded p-2 bg-transparent" value={draft.yield} onChange={e=>setDraft({...draft,yield:e.target.value})}/></label>
+                {["instructions","checklistText","taskText"].map(key=><label key={key}>{({instructions:"Workflow instructions",checklistText:"Checklist (one item per line)",taskText:"Tasks (one per line: title | days after start)"})[key]}<textarea rows={5} className="w-full border rounded p-2 bg-transparent" value={draft[key]} onChange={e=>setDraft({...draft,[key]:e.target.value})}/></label>)}
+                <div className="flex gap-2"><button className="btn btn-accent" disabled={busy} onClick={saveWorkflow}>Save SOP</button><button className="btn" onClick={()=>setDraft(null)}>Cancel</button></div>
+              </div>}
+              {!selectedWorkflowTemplate && !draft && <p className="text-sm opacity-70">Create your first workflow. No templates are automatically loaded.</p>}
               {selectedWorkflowTemplate ? (
                 <div className="space-y-3">
                   <div>
@@ -708,6 +550,7 @@ export default function SopWorkflowToolkit({
                     </button>
                     <button
                       type="button"
+                      disabled={selectedWorkflowTemplate.recipeScope === "post-production"}
                       onClick={startGrowFromSelectedWorkflow}
                       data-testid="sop-start-grow-button"
                       className="btn"
@@ -736,15 +579,15 @@ export default function SopWorkflowToolkit({
               <div className="flex items-center gap-2">
                 <ShieldCheck size={18} className="accent-text" />
                 <div>
-                  <h4 className="font-semibold">SAB / FFU clean-work checklist</h4>
+                  <h4 className="font-semibold">Workflow checklist</h4>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Session habits to reduce contamination and improve traceability.
+                    Checklist items from the selected saved workflow.
                   </p>
                 </div>
               </div>
 
               <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
-                {CLEAN_WORK_CHECKLISTS.map((section) => (
+                {checklists.map((section) => (
                   <div
                     key={section.id}
                     className="rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-3"
@@ -773,31 +616,19 @@ export default function SopWorkflowToolkit({
                   <div>
                     <h4 className="font-semibold">Cultivation calculators</h4>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Planning math only. Save finalized formulas as recipes when supplies are selected.
+                      Scale actual saved ingredients and compare with inventory.
                     </p>
                   </div>
                 </div>
-                <select
-                  value={activeCalculator}
-                  onChange={(e) => setActiveCalculator(e.target.value)}
-                  className="rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2 text-sm"
-                >
-                  {CALCULATOR_OPTIONS.map((option) => (
-                    <option key={option.id} value={option.id}>
-                      {option.label}
-                    </option>
-                  ))}
+                <select className="border rounded p-2 bg-transparent" value={calculatorId} onChange={e=>{setCalculatorId(e.target.value);setTarget("");}}>
+                  <option value="">Select saved recipe</option>
+                  {recipes.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
                 </select>
               </div>
-
-              <div className="rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50 dark:bg-blue-950/20 p-3 text-sm text-blue-900 dark:text-blue-100">
-                <div className="font-medium">{activeCalculatorMeta.label}</div>
-                <div className="mt-1">{activeCalculatorMeta.description}</div>
-              </div>
-
-              {renderActiveCalculatorInputs()}
-              {renderCalculatorResults()}
-
+              {!selectedRecipe ? <p className="text-sm opacity-70">{recipes.length?"Choose a recipe to calculate.":"Create a recipe before calculating."}</p> : <>
+                <label className="block">Target yield ({selectedRecipe.servingLabel || "units"})<input type="number" min={wholeYield ? 1 : 0.0001} step={wholeYield ? 1 : "any"} className="w-full border rounded p-2 bg-transparent" value={target} onChange={e=>setTarget(e.target.value)} /></label>
+                {validTarget ? <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">{activeCalculatorRows.map(([label,value,hint],i)=><CalculatorResultCard key={i} label={label} value={value} hint={hint}/>)}</div> : <p className="text-sm">Enter a positive target and ensure the recipe has a positive saved yield. Counted outputs require whole numbers.</p>}
+              </>}
               <div className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-950/20 p-3 text-sm text-amber-900 dark:text-amber-100">
                 Calculator output is for planning and consistency tracking. Actual batch results should
                 still be recorded from measured weights, observed hydration, and your validated equipment SOP.
@@ -809,7 +640,7 @@ export default function SopWorkflowToolkit({
 
       <SopPrintDocument
         template={selectedWorkflowTemplate}
-        checklists={CLEAN_WORK_CHECKLISTS}
+        checklists={checklists}
         calculatorMeta={activeCalculatorMeta}
         calculatorRows={activeCalculatorRows}
       />
