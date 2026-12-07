@@ -2,8 +2,8 @@
 
 # Chaotic Neutral Myco Tracker
 
-**Current version:** v1.1.6  
-**Current development:** post-v1.1.6 refinement (see Unreleased in CHANGELOG.md).  
+**Current version:** v1.1.8  
+**Current development:** v1.1.8 web release; native installers are published separately.  
 **Platforms:** Web, Windows desktop and Android. Native release packages are published separately from web deployments.
 
 Chaotic Neutral Myco Tracker is a full-stack cultivation notebook for mushroom growers. It combines **grow tracking, SOP/workflow tools, inventory/COG, strain profiles, tasks, analytics, photos, contamination logging, printable SOPs, and backups** into one app built with React, Firebase, Capacitor Android tooling, and a Tauri Windows client.
@@ -18,7 +18,7 @@ This repo powers:
 
 ---
 
-## Current development (post-v1.1.6)
+## Current release (v1.1.8)
 
 - Separate grow format and recipe selection, with stage-date editing and lifecycle checks.
 - Recipe validation on create/edit, live scaled previews and a read-only all-recipes validation report.
@@ -28,6 +28,11 @@ This repo powers:
 - Sandbox issue reporting is development-only and requires explicit sandbox and emulator settings.
 
 ## What changed in v1.1.x
+
+### v1.1.7
+
+- Stage date repair, separate grow formats, record integrity and interface refinements.
+- Historical allocation costs and harvest provenance improvements.
 
 ### v1.1.6
 
